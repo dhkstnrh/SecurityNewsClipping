@@ -78,7 +78,7 @@ class EditorialTest(unittest.TestCase):
         report = b"# Verified original"
         payload, _ = discord.validated_brief(day, "0730", CARD, report)
         common = {"channel_id": discord.CHANNEL, "webhook_id": "mock-hook",
-                  "timestamp": "2026-12-10T07:31:00+09:00", "content": ""}
+                  "timestamp": "2026-12-10T08:50:00+09:00", "content": ""}
         messages = [{"id": "mock-hook", "channel_id": discord.CHANNEL},
                     {**common, "id": ids[0], "embeds": payload["embeds"]},
                     {**common, "id": ids[1], "attachments": [

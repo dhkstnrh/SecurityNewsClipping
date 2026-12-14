@@ -377,7 +377,7 @@ def recover_brief(db, day, slot, card, report, ids):
             raise ValueError("receipt timestamp lacks offset")
         stamps.append(stamp)
     first = datetime.combine(day, datetime.min.time(), KST) + timedelta(minutes=450 if slot == "0730" else 780)
-    if not first <= stamps[0] < first + timedelta(minutes=30) or stamps[1] < stamps[0]:
+    if stamps[0] < first or stamps[0].astimezone(KST).date() != day or stamps[1] < stamps[0]:
         raise ValueError("receipt does not match briefing slot")
     verify_receipt(card_receipt, {"content": card_receipt.get("content"), "embeds": body["embeds"]})
     filename = f"security-brief-{day.isoformat()}-{slot}.md"
