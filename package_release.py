@@ -6,7 +6,9 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parent
 FILES = (
-    ".env.example", ".gitignore", "LICENSE", "SECURITY.md", "README.md", "PORTFOLIO.md", "SOURCES.md",
+    ".env.example", ".gitignore", "LICENSE", "SECURITY.md", "README.md", "README.en.md",
+    "docs/ARCHITECTURE.md", "docs/AUTOMATION.md", "docs/CONFIGURATION.md",
+    "docs/SOURCES.md", "docs/TROUBLESHOOTING.md", "main.py", "test_main.py",
     "daily_prompt.txt", "urgent_prompt.txt", "editorial.py", "schedule_health.py",
     "urgent_collector.py", "urgent_discord.py", "test_editorial.py", "test_urgent_news.py",
     "restore_schedule.py", "package_release.py", "schedules/daily.json", "schedules/urgent.json",

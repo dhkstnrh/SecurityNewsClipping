@@ -30,6 +30,7 @@ def main():
         precheck = "call " + precheck
     cli = os.environ.get("ORCA_CLI_COMMAND") or ("orca" if os.name == "nt" else "orca-ide")
     prompt = (f"프로젝트 폴더 {ROOT.as_posix()} 에서 실행한다. "
+              f"지침의 PYTHON은 {Path(sys.executable).as_posix()} 실행 파일로 바꾸고 경로를 인용한다. "
               f"{spec['instructions']} 파일을 UTF-8로 읽고 전체 지침을 적용한다.")
     cmd = [cli, "automations", "create", "--environment", "local", "--bot", args.bot,
            "--name", spec["name"], "--trigger", spec["trigger"], "--timezone", spec["timezone"],

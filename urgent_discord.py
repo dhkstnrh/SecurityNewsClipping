@@ -368,7 +368,7 @@ def brief_gate(path, now, scheduled=None):
     return 0
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--state", type=Path, default=STATE)
     actions = parser.add_subparsers(dest="action", required=True)
@@ -397,7 +397,7 @@ def main():
     confirm.add_argument("event")
     confirm.add_argument("revision")
     confirm.add_argument("message_id")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.action == "history":
         print(json.dumps(read_deliveries(args.state, args.event, args.pending)))
         return 0
@@ -449,15 +449,19 @@ def main():
         db.close()
 
 
-if __name__ == "__main__":
+def run(argv=None):
     try:
-        sys.exit(main())
+        return main(argv)
     except EventConflict as error:
         print(str(error), file=sys.stderr)
-        sys.exit(3)
+        return 3
     except HTTPError as error:
         print(f"Discord rejected or failed request (HTTP {error.code})", file=sys.stderr)
-        sys.exit(2)
+        return 2
     except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError) as error:
         print(f"delivery error: {type(error).__name__}", file=sys.stderr)
-        sys.exit(2)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(run())

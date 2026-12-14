@@ -106,6 +106,12 @@ def timestamp(value, fallback=None):
     try:
         try:
             value = value.strip()
+            # Python 3.10 accepts only three or six fractional digits.
+            value = re.sub(
+                r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}\.)(\d{1,6})(?=Z?$|[+-]\d{2}:?\d{2}$)",
+                lambda match: match[1] + match[2].ljust(6, "0"),
+                value,
+            )
             date = datetime.fromisoformat(value.removesuffix("Z") + "+00:00" if value.endswith("Z") else value)
         except ValueError:
             date = parsedate_to_datetime(value.strip())
@@ -564,6 +570,18 @@ def source_health(db, telemetry, now):
     return changes
 
 
+def scan_feeds(now, details=False):
+    deadline = monotonic() + SCAN_SECONDS
+
+    def fetch_with_stats(source):
+        observed = {}
+        batch = fetch(source, now, details, observed, deadline)
+        return batch, observed.get(source, {"error": "MissingTelemetry"})
+
+    completed = bounded_map(FEEDS, fetch_with_stats, deadline, len(FEEDS))
+    return {source: completed.get(source, (None, {"error": "ScanDeadline"})) for source in FEEDS}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--state", type=Path, default=STATE)
@@ -584,15 +602,7 @@ def main():
     args = parser.parse_args()
     if args.command == "scan":
         now = datetime.now(UTC)
-        deadline = monotonic() + SCAN_SECONDS
-
-        def fetch_with_stats(source):
-            observed = {}
-            batch = fetch(source, now, args.details, observed, deadline)
-            return batch, observed.get(source, {"error": "MissingTelemetry"})
-
-        completed = bounded_map(FEEDS, fetch_with_stats, deadline, len(FEEDS))
-        results = [completed.get(source, (None, {"error": "ScanDeadline"})) for source in FEEDS]
+        results = scan_feeds(now, args.details).values()
         batches = [batch for batch, _ in results]
         telemetry = dict(zip(FEEDS, (stats for _, stats in results)))
         if args.probe:
