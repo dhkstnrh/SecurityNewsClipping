@@ -4,7 +4,7 @@
   "fields": [
     {
       "name": "[국내] 예시 기관 고객정보 노출",
-      "value": "• **범위** 320명 · 배송지와 연락처\n• **원인** 외부 공개 권한 설정 오류\n• **대응** 권한 회수·접근기록 보존\n• **위험** 배송사 사칭 문의에 유의\n• **변화** 최초 공지 이후 피해 범위 확인\n• [예시 기관의 조사 결과](https://example.org/security/incident-update)",
+      "value": "• 예시 기관이 고객 **320명**의 배송지와 연락처가 유출됐다고 확인했다.\n• 배송사 사칭 문자로 추가 정보를 요청할 수 있어 문자 링크 대신 공식 앱에서 배송 상태를 확인한다.\n• 기관은 공개 접근 권한을 회수하고 기록을 보존했다.\n• [예시 기관의 조사 결과](https://example.org/security/incident-update)",
       "event": "example-organization-incident"
     }
   ],

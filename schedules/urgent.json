@@ -2,10 +2,11 @@
   "name": "중대 침해·취약점 속보",
   "trigger": "0 2,6,10,14,18,22 * * *",
   "timezone": "Asia/Seoul",
-  "runs_in": "chat:<fresh-urgent-chat-id>",
+  "runs_in": "chat:<dedicated-urgent-chat-id>",
   "results_to": "none",
-  "precheck_script": "urgent_collector.py",
-  "precheck_args": ["scan"],
+  "precheck_script": "schedule_health.py",
+  "precheck_args": ["--urgent-scan"],
   "timeout": 45,
-  "instructions": "urgent_prompt.txt"
+  "instructions": "urgent_prompt.txt",
+  "missed_run_grace_minutes": 720
 }

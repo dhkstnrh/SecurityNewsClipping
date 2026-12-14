@@ -7,11 +7,13 @@ import sqlite3
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from urgent_collector import KST, STATE, connect
 from urgent_discord import brief_event, brief_gate, read_deliveries
+from session_review import observe
 
 SCHEDULES = {
     "일간 보안 브리핑 · 디스코드": (7 * 60 + 30, 13 * 60),
@@ -24,11 +26,11 @@ URGENT_RESULTS = {
 }
 
 
-def orca(*args, executable=None):
+def orca(*args, executable=None, group="automations"):
     executable = executable or os.environ.get("ORCA_CLI_COMMAND") or (
         "orca" if sys.platform == "win32" else "orca-ide")
-    result = subprocess.run([executable, "automations", *args, "--environment", "local", "--json"],
-                            capture_output=True, timeout=18, check=True)
+    command = [executable, group, *args, "--environment", "local", "--json"]
+    result = subprocess.run(command, capture_output=True, timeout=7, check=True)
     document = json.loads(result.stdout.decode("utf-8-sig"))
     if not document.get("ok"):
         raise ValueError("Orca query failed")
@@ -61,7 +63,7 @@ def slot_state(runs, slot, *, daily_state=None, urgent_state=None):
                  str(row.get("error") or ""), re.I):
         return "locked"
     started = row.get("startedAt") or row.get("dispatchedAt")
-    if started and started >= expected + 30 * 60_000:
+    if started and started >= expected + 20 * 60_000:
         return "delayed"
     status = row.get("status")
     if quiet_slot:
@@ -94,12 +96,16 @@ def slot_state(runs, slot, *, daily_state=None, urgent_state=None):
                     return result[0]
             receipt_pattern = re.compile(r"DISCORD_RECEIPT ([\w.:-]{1,160}) ([\w.:-]{1,160})", re.ASCII)
             matches = [receipt_pattern.fullmatch(line) for line in lines]
-            if 0 < len(matches) <= 25 and all(matches):
+            if 0 < len(matches) <= 25 and all(matches) and len(set(lines)) == len(lines):
                 states = set()
                 for match in matches:
                     event, revision = match.groups()
                     items = read_deliveries(urgent_state, event, revision=revision)
+                    if event.startswith("daily:"):
+                        return "completion_unverified"
                     if items and items[0]["status"] == "sent" and items[0]["message_id"]:
+                        if row.get("dispatchedAt") and datetime.fromisoformat(items[0]["at"]).timestamp() * 1000 < row["dispatchedAt"]:
+                            return "completion_unverified"
                         states.add("ok")
                     else:
                         states.add("ledger_pending" if items and items[0]["status"] == "pending" else "ledger_missing")
@@ -110,12 +116,16 @@ def slot_state(runs, slot, *, daily_state=None, urgent_state=None):
     if status == "skipped_precheck":
         code = (row.get("precheckResult") or {}).get("exitCode")
         if urgent_state is not None and code in {2, 3}:
-            return "source_failure" if code == 2 else "source_partial"
+            stderr = (row.get("precheckResult") or {}).get("stderr") or ""
+            source_evidence = any('"failed_sources"' in line for line in stderr.splitlines())
+            if source_evidence:
+                return "source_failure" if code == 2 else "source_partial"
+            return "precheck_error"
         return {1: "quiet", 2: "precheck_failure", 3: "precheck_attention"}.get(code, "precheck_error")
     return status or "unknown"
 
 
-def snapshot(now, state=STATE, executable=None):
+def snapshot(now, state=STATE, executable=None, reviews=None):
     def query(*args):
         return orca(*args, executable=executable) if executable else orca(*args)
 
@@ -130,6 +140,8 @@ def snapshot(now, state=STATE, executable=None):
             return "disabled"
         try:
             runs = query("runs", "--id", job["id"], "--limit", "100")["runs"]
+            if reviews is not None:
+                reviews[name] = (job, runs)
             latest = expected_slot(now, SCHEDULES[name])
             midnight = latest.replace(hour=0, minute=0, second=0, microsecond=0)
             daily_state = state if SCHEDULES[name] == (450, 780) else None
@@ -171,13 +183,13 @@ def persist_snapshot(db, states, now):
         name TEXT, slot TEXT, status TEXT NOT NULL, first_issue TEXT, checked TEXT NOT NULL,
         PRIMARY KEY(name, slot))""")
     slots = {}
-    for name, value in states.items():
-        if not isinstance(value, dict):
-            slots[name] = value
-            continue
-        for slot, status in value.items():
-            slots[f"{name} {slot}"] = status
-            with db:
+    with db:
+        for name, value in states.items():
+            if not isinstance(value, dict):
+                slots[name] = value
+                continue
+            for slot, status in value.items():
+                slots[f"{name} {slot}"] = status
                 db.execute("""INSERT INTO schedule_slots VALUES (?, ?, ?, ?, ?)
                     ON CONFLICT(name, slot) DO UPDATE SET status = excluded.status,
                     first_issue = coalesce(schedule_slots.first_issue, excluded.first_issue),
@@ -190,50 +202,111 @@ def persist_snapshot(db, states, now):
     return changed
 
 
+def monitor(now, state, executable=None, probe=False):
+    reviews = {}
+    try:
+        states = snapshot(now, state, executable, reviews)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        print(f"orca list unavailable: {type(error).__name__}", file=sys.stderr)
+        states = dict.fromkeys(SCHEDULES, "orca_unavailable")
+    if probe:
+        print(json.dumps(states))
+        return reviews
+    try:
+        with closing(connect(state)) as db:
+            changes = persist_snapshot(db, states, now)
+            with db:
+                for name, (job, runs) in reviews.items():
+                    status = observe(db, job, runs, now, SCHEDULES[name] == (450, 780))
+                    if status and status["replacement_recommended"]:
+                        print(json.dumps({"session_replacement": status}), file=sys.stderr)
+            if changes:
+                print(json.dumps({"schedule_changes": changes}), file=sys.stderr)
+    except (OSError, sqlite3.Error) as error:
+        print(f"schedule state write failed at {state}: {type(error).__name__}", file=sys.stderr)
+    return reviews
+
+
+def gate_slot(runs, now):
+    """Use Orca's current precheck history when published, with no stale-run match."""
+    started_after = int((now - timedelta(seconds=60)).timestamp() * 1000)
+    started_before = int(now.timestamp() * 1000)
+    candidates = [
+        run["scheduledFor"] for run in runs
+        if run.get("trigger") == "scheduled" and run.get("scheduledFor")
+        and not run.get("precheckResult") and not run.get("dispatchedAt")
+        and started_after <= (run.get("startedAt") or 0) <= started_before
+        and run.get("status") in {"running", "queued", "prechecking"}
+    ]
+    if len(candidates) == 1:
+        return datetime.fromtimestamp(candidates[0] / 1000, KST)
+    if candidates:
+        raise ValueError("ambiguous scheduled precheck")
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--state", type=Path, default=STATE)
-    parser.add_argument("--gate", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--gate", action="store_true")
+    mode.add_argument("--urgent-scan", action="store_true")
     parser.add_argument("--scheduled-at", type=datetime.fromisoformat)
     parser.add_argument("--probe", action="store_true")
     parser.add_argument("--orca-cli", help="Absolute Orca executable for scheduler shells with a different PATH")
-    parser.add_argument("--recorded", action="store_true", help="Read recent persisted slot observations")
+    mode.add_argument("--recorded", action="store_true", help="Read recent persisted slot observations")
+    mode.add_argument("--sessions", action="store_true", help="Read persisted review counts by schedule and chat")
+    mode.add_argument("--weekly", action="store_true", help="Read persisted weekly quality measurements")
     args = parser.parse_args()
     if args.scheduled_at is not None and (not args.gate or args.scheduled_at.tzinfo is None):
         parser.error("--scheduled-at requires --gate and a timezone offset")
-    if args.recorded:
+    if args.urgent_scan and args.probe:
+        parser.error("--urgent-scan would operate the queue; use --probe alone")
+    if args.recorded or args.sessions or args.weekly:
+        table, query = (
+            ("session_reviews", """SELECT schedule, chat,
+                sum(kind='review') AS reviews, sum(kind='context_limit') AS context_limits,
+                (sum(kind='review') >= 60 OR sum(kind='context_limit') >= 2) AS replacement_recommended
+                FROM session_reviews GROUP BY schedule, chat ORDER BY max(observed) DESC LIMIT 100""")
+            if args.sessions else
+            ("weekly_quality", "SELECT * FROM weekly_quality ORDER BY cutoff DESC LIMIT 12")
+            if args.weekly else
+            ("schedule_slots", "SELECT * FROM schedule_slots ORDER BY slot DESC LIMIT 100")
+        )
         rows = []
         if args.state.exists():
-            from contextlib import closing
             with closing(sqlite3.connect(args.state.resolve().as_uri() + "?mode=ro", uri=True)) as reader:
                 reader.row_factory = sqlite3.Row
-                if reader.execute("SELECT 1 FROM sqlite_master WHERE name = 'schedule_slots'").fetchone():
-                    rows = [dict(row) for row in reader.execute(
-                        "SELECT * FROM schedule_slots ORDER BY slot DESC LIMIT 100")]
+                if reader.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (table,)).fetchone():
+                    rows = [dict(row) for row in reader.execute(query)]
+                    if args.weekly:
+                        rows = [json.loads(row["measurements"]) for row in rows]
         print(json.dumps(rows))
         return 0
     now = datetime.now(KST)
-    try:
-        states = snapshot(now, args.state, args.orca_cli)
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-        states = dict.fromkeys(SCHEDULES, "orca_unavailable")
-    if args.probe:
-        print(json.dumps(states))
-    else:
-        try:
-            with connect(args.state) as db:
-                changes = persist_snapshot(db, states, now)
-            if changes:
-                print(json.dumps({"schedule_changes": changes}), file=sys.stderr)
-        except (OSError, sqlite3.Error):
-            print("local schedule health unavailable", file=sys.stderr)
+    if args.urgent_scan:
+        command = [sys.executable, "-B", str(Path(__file__).with_name("urgent_collector.py")),
+                   "--state", str(args.state.resolve()), "scan"]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            work = pool.submit(monitor, now, args.state, args.orca_cli, args.probe)
+            try:
+                result = subprocess.run(command, check=False).returncode
+            finally:
+                work.result()
+        return result
+    reviews = monitor(now, args.state, args.orca_cli, args.probe)
     scheduled = args.scheduled_at.astimezone(KST) if args.scheduled_at else None
     if not args.gate:
         return 0
     try:
-        return brief_gate(args.state, datetime.now(KST), scheduled)
-    except (OSError, sqlite3.Error):
-        print("briefing ledger unavailable", file=sys.stderr)
+        if scheduled is None:
+            daily = next(iter(SCHEDULES))
+            scheduled = gate_slot(reviews.get(daily, (None, []))[1], now)
+        print(json.dumps({"scheduled_at": scheduled.isoformat() if scheduled else None,
+                          "gate_checked_at": now.isoformat()}), file=sys.stderr)
+        return brief_gate(args.state, now, scheduled)
+    except (OSError, ValueError, sqlite3.Error) as error:
+        print(f"briefing gate unavailable: {type(error).__name__}: {error}", file=sys.stderr)
         return 3
 
 

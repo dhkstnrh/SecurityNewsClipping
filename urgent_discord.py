@@ -425,16 +425,17 @@ def brief_gate(path, now, scheduled=None):
     if scheduled is not None:
         if scheduled.strftime("%H%M") in {"0700", "1330"}:
             return 1
-        if not scheduled <= now < scheduled.replace(second=0, microsecond=0) + timedelta(minutes=30):
+        if not scheduled <= now <= scheduled.replace(second=0, microsecond=0) + timedelta(minutes=20):
             print("missed briefing window", file=sys.stderr)
             return 3
         now = scheduled
     minute = now.hour * 60 + now.minute
-    if 450 <= minute < 480:
+    timely = now.second == 0 and now.microsecond == 0
+    if 450 <= minute < 470 or (minute == 470 and timely):
         slot = "0730"
-    elif 780 <= minute < 810:
+    elif 780 <= minute < 800 or (minute == 800 and timely):
         slot = "1300"
-    elif 420 <= minute < 450 or 810 <= minute < 840:
+    elif 420 <= minute < 440 or 810 <= minute < 830 or (minute in {440, 830} and timely):
         print("outside briefing window", file=sys.stderr)
         return 1
     else:

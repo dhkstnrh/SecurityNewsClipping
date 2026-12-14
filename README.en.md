@@ -46,6 +46,10 @@ Append `--scan` for counts only or `--preview` to show titles. Source errors and
 
 Prepare a reviewed card and report, a dedicated webhook, and its channel ID. `--discord DATE SLOT CARD REPORT --reviewed` validates the inputs and checks the delivery ledger for duplicates. For an offline format check, use the dry-run command in the configuration guide. [Discord configuration and DB migration](docs/CONFIGURATION.md)
 
+## Scheduled operation
+
+The morning and afternoon briefings reuse one dedicated Orca chat. Urgent alerts use a separate dedicated chat. Local monitoring recommends replacement after 60 observed reviews or two explicit context-limit errors. Quiet schedule slots, empty queues, already completed work, attachment-only recovery, and login failures do not count as reviews. An operator checks the ledger and run state before manually changing the existing schedule’s chat. [Scheduling, rotation, and recovery](docs/AUTOMATION.md)
+
 ## Detailed documentation
 
 - [Architecture](docs/ARCHITECTURE.md)
