@@ -1,0 +1,24 @@
+{
+  "title": "일간 보안 브리핑 · 2026-12-11 오후",
+  "description": "예시 · 국내 1건",
+  "fields": [
+    {
+      "name": "[국내] 예시 기관 고객정보 노출",
+      "value": "• **범위** 320명 · 배송지와 연락처\n• **원인** 외부 공개 권한 설정 오류\n• **대응** 권한 회수·접근기록 보존\n• **위험** 배송사 사칭 문의에 유의\n• **변화** 최초 공지 이후 피해 범위 확인\n• [예시 기관의 조사 결과](https://example.org/security/incident-update)",
+      "event": "example-organization-incident"
+    }
+  ],
+  "events": [
+    {
+      "event": "example-organization-incident",
+      "revision": "scope-320-address-phone",
+      "mode": "update",
+      "summary": "가상 사례이며 대상 범위를 320명으로 확인. [예시 기관의 조사 결과](https://example.org/security/incident-update)",
+      "official_at": "2026-12-11T10:00:00+09:00",
+      "aliases": [
+        "example-org-notice-001"
+      ],
+      "canonical_title": "Example Organization Customer Data Incident"
+    }
+  ]
+}

@@ -1,0 +1,463 @@
+import argparse
+import json
+import os
+import re
+import sqlite3
+import sys
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+from uuid import uuid4
+
+from urgent_collector import UTC, KST, STATE, connect
+
+from editorial import EventConflict, direct_link, manifest, reserve, timeline, validate_weekly, weekly_required
+
+
+def local_setting(name):
+    if name in os.environ:
+        return os.environ[name]
+    env_path = Path(__file__).resolve().with_name(".env")
+    if env_path.exists():
+        for line in env_path.read_text(encoding="utf-8-sig").splitlines():
+            key, separator, value = line.strip().removeprefix("export ").partition("=")
+            if separator and key.strip() == name:
+                return value.strip().strip('\"\'')
+    return ""
+
+
+CHANNEL = local_setting("DISCORD_CHANNEL_ID")
+WEBHOOK = re.compile(r"https://discord\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+")
+KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,159}")
+DELIVERY_SCHEMA = """CREATE TABLE IF NOT EXISTS deliveries (
+    event TEXT NOT NULL, revision TEXT NOT NULL, status TEXT NOT NULL,
+    at TEXT NOT NULL, message_id TEXT, PRIMARY KEY (event, revision)
+)"""
+BRIEF_SCHEMA = """CREATE TABLE IF NOT EXISTS briefing_payloads (
+    event TEXT PRIMARY KEY, card TEXT NOT NULL, report BLOB NOT NULL
+)"""
+EVIDENCE_SCHEMA = """CREATE TABLE IF NOT EXISTS delivery_evidence (
+    event TEXT, revision TEXT, expected TEXT NOT NULL, PRIMARY KEY(event, revision)
+)"""
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def request_discord(url, payload=None, content_type="application/json"):
+    request = Request(url, data=payload, headers={
+        "Content-Type": content_type, "User-Agent": "SecurityNewsClipping/1.0"
+    })
+    with build_opener(NoRedirect()).open(request, timeout=12) as response:
+        if response.status != 200:
+            raise ValueError("unexpected status")
+        return json.loads(response.read(65536))
+
+
+def discord(url, body=None):
+    return request_discord(url, json.dumps(body).encode() if body is not None else None)
+
+
+def checked_card(card):
+    title, description = card["title"], card["description"]
+    if not isinstance(title, str) or not 1 <= len(title) <= 256:
+        raise ValueError("invalid title")
+    if not isinstance(description, str) or not 1 <= len(description) <= 3800:
+        raise ValueError("invalid description")
+    if re.search(r"discord(?:app)?\.com/api/webhooks/", title + description, re.I):
+        raise ValueError("webhook in card")
+    return {"embeds": [{"title": title, "description": description}], "allowed_mentions": {"parse": []}}
+
+
+def webhook():
+    value = local_setting("DISCORD_WEBHOOK_URL")
+    if WEBHOOK.fullmatch(value) and re.fullmatch(r"[0-9]{16,22}", CHANNEL):
+        return value
+    raise ValueError("Discord webhook and channel are required")
+
+
+
+def receipt_id(receipt):
+    message_id = str(receipt.get("id", ""))
+    if str(receipt.get("channel_id")) != CHANNEL or not re.fullmatch(r"[0-9]{16,22}", message_id):
+        raise ValueError("invalid delivery receipt")
+    return message_id
+
+
+def verify_receipt(receipt, expected):
+    if receipt.get("content") != expected["content"]:
+        raise ValueError("delivery reference mismatch")
+    attachments = receipt.get("attachments", [])
+    embeds = receipt.get("embeds", [])
+    if "filename" in expected:
+        if (embeds or len(attachments) != 1 or attachments[0].get("filename") != expected["filename"]
+                or attachments[0].get("size") != expected["size"]):
+            raise ValueError("attachment mismatch")
+    else:
+        if attachments or len(embeds) != len(expected["embeds"]):
+            raise ValueError("card stage mismatch")
+        for sent, wanted in zip(embeds, expected["embeds"]):
+            if any(sent.get(key) != value for key, value in wanted.items() if key != "fields"):
+                raise ValueError("card content mismatch")
+            fields = [{"name": field.get("name"), "value": field.get("value"),
+                       "inline": field.get("inline", False)} for field in sent.get("fields", [])]
+            if fields != wanted.get("fields", []):
+                raise ValueError("card fields mismatch")
+    return receipt_id(receipt)
+
+
+def send(db, event, revision, body, *, post=None, entries=(), snapshot=None):
+    prior = db.execute("SELECT status FROM deliveries WHERE event = ? AND revision = ?",
+                       (event, revision)).fetchone()
+    if prior:
+        print("already_sent" if prior[0] == "sent" else prior[0])
+        return 0 if prior[0] == "sent" else 2
+
+    url = webhook()
+    metadata = discord(url)
+    if str(metadata.get("channel_id")) != CHANNEL:
+        raise ValueError("webhook channel mismatch")
+    reference = "발송 참조 " + uuid4().hex
+    if revision == "report" and event.startswith("daily:"):
+        filename, data = body
+        expected = {"content": "Markdown 전문 · " + reference, "filename": filename, "size": len(data)}
+        body = (filename, data, expected["content"])
+    else:
+        body = {**body, "content": reference}
+        expected = {"content": reference, "embeds": body.get("embeds", [])}
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("CREATE INDEX IF NOT EXISTS deliveries_status_at ON deliveries(status, at)")
+        db.execute("CREATE INDEX IF NOT EXISTS deliveries_message ON deliveries(message_id)")
+        if db.execute("SELECT 1 FROM deliveries WHERE event = ? AND status = 'pending'",
+                      (event,)).fetchone():
+            print("pending delivery requires verification", file=sys.stderr)
+            return 2
+        if db.execute("SELECT 1 FROM deliveries WHERE event = ? AND revision = ?",
+                      (event, revision)).fetchone():
+            print("delivery already recorded")
+            return 2
+        if entries:
+            reserve(db, event, revision, entries)
+        if snapshot is not None:
+            db.execute("INSERT INTO briefing_payloads VALUES (?, ?, ?) "
+                       "ON CONFLICT(event) DO UPDATE SET card=excluded.card, report=excluded.report",
+                       (event, *snapshot))
+        db.execute(EVIDENCE_SCHEMA)
+        db.execute("INSERT OR REPLACE INTO delivery_evidence VALUES (?, ?, ?)",
+                   (event, revision, json.dumps(expected)))
+        claimed = db.execute(
+            "INSERT OR IGNORE INTO deliveries (event, revision, status, at) VALUES (?, ?, 'pending', ?)",
+            (event, revision, datetime.now(UTC).isoformat()),
+        ).rowcount
+    if not claimed:
+        print("delivery already recorded")
+        return 2
+    try:
+        receipt = (post or discord)(url + "?wait=true", body)
+    except HTTPError as error:
+        if error.code in {400, 401, 403, 404, 413, 429}:
+            with db:
+                deleted = db.execute("DELETE FROM deliveries WHERE event = ? AND revision = ? AND status = 'pending'",
+                                     (event, revision)).rowcount
+                if deleted:
+                    db.execute("DELETE FROM delivery_evidence WHERE event = ? AND revision = ?", (event, revision))
+                    if snapshot is not None:
+                        db.execute("DELETE FROM briefing_payloads WHERE event = ?", (event,))
+        raise
+    if metadata.get("id") and str(receipt.get("webhook_id")) != str(metadata["id"]):
+        raise ValueError("receipt does not match webhook")
+    message_id = verify_receipt(receipt, expected)
+    with db:
+        mark_sent(db, event, revision, message_id)
+    print("sent")
+    return 0
+
+
+def multipart_report(url, report):
+    filename, data, content = report
+    boundary = uuid4().hex
+    metadata = json.dumps({"content": content, "flags": 4096,
+                           "allowed_mentions": {"parse": []},
+                           "attachments": [{"id": 0, "filename": filename}]}).encode()
+    body = (f'--{boundary}\r\nContent-Disposition: form-data; name="payload_json"\r\n'
+            'Content-Type: application/json\r\n\r\n').encode() + metadata
+    body += (f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="files[0]"; '
+             f'filename="{filename}"\r\nContent-Type: text/markdown; charset=utf-8\r\n\r\n').encode()
+    body += data + f'\r\n--{boundary}--\r\n'.encode()
+    return request_discord(url, body, f"multipart/form-data; boundary={boundary}")
+
+
+def brief_event(day, slot):
+    return f"daily:{day.isoformat()}:{slot}"
+
+
+def briefing_payload(card, report, *, strict=False):
+    fields = card.get("fields", [])
+    if not isinstance(fields, list) or len(fields) > 3:
+        raise ValueError("invalid briefing fields")
+    body = checked_card(card)
+    if strict and len(card["description"]) > 240:
+        raise ValueError("card description too long")
+    for field in fields:
+        if (not isinstance(field, dict) or not isinstance(field.get("name"), str)
+                or not 1 <= len(field["name"]) <= 256 or not isinstance(field.get("value"), str)
+                or not 1 <= len(field["value"].encode("utf-16-le")) // 2 <= 1024):
+            raise ValueError("invalid briefing field")
+        if strict:
+            lines = field["value"].splitlines()
+            if (len(field["name"]) > 85 or len(field["value"]) > 720
+                    or not 1 <= len(lines) <= 7 or any(not line.startswith("\u2022 ") for line in lines)
+                    or not direct_link(lines[-1])):
+                raise ValueError("invalid mobile card field")
+    embed = body["embeds"][0]
+    if len(embed["title"]) + len(embed["description"]) + sum(
+        len(field["name"]) + len(field["value"]) for field in fields
+    ) > 5800:
+        raise ValueError("briefing embed too long")
+    embed["fields"] = [{"name": field["name"], "value": field["value"], "inline": False}
+                       for field in fields]
+    embed["footer"] = {"text": "다음 메시지에서 Markdown 전문을 열 수 있어요."}
+    if re.search(r"discord(?:app)?\.com/api/webhooks/", json.dumps(body), re.I):
+        raise ValueError("webhook in briefing card")
+    if not report.strip() or len(report) > 1024 * 1024:
+        raise ValueError("invalid report size")
+    if re.search(r"discord(?:app)?\.com/api/webhooks/", report.decode("utf-8"), re.I):
+        raise ValueError("webhook in report")
+    return body
+
+
+def validated_brief(day, slot, card, report, *, strict=True):
+    body = briefing_payload(card, report, strict=strict)
+    entries = manifest(card, official=strict)
+    if any(entry[2] == "digest" for entry in entries) and not (
+        weekly_required(day, slot) or (day.weekday() == 0 and slot == "0730")
+    ):
+        raise ValueError("digest exception outside roundup")
+    if strict:
+        updates = {entry[0] for entry in entries if entry[2] != "digest"}
+        fields = [field.get("event", "").lower() for field in card.get("fields", [])]
+        if len(fields) != len(set(fields)) or not set(fields) <= updates:
+            raise ValueError("card fields must name unique non-digest events")
+        if weekly_required(day, slot):
+            validate_weekly(report.decode("utf-8"))
+    return body, entries
+
+
+def send_brief(db, day, slot, card=None, report=None, *, strict=False):
+    event = brief_event(day, slot)
+    db.execute(BRIEF_SCHEMA)
+    if card is not None:
+        body, entries = validated_brief(day, slot, card, report, strict=strict)
+        print("card:", end=" ")
+        status = send(db, event, "card", body, entries=entries,
+                      snapshot=(json.dumps(body), report))
+        if status:
+            return status
+    stages = dict(db.execute("SELECT revision, status FROM deliveries WHERE event = ?", (event,)))
+    if stages.get("report") == "sent":
+        print("already_sent")
+        return 0
+    if stages.get("card") != "sent":
+        raise ValueError("a verified card is required before resuming the attachment")
+    row = db.execute("SELECT report FROM briefing_payloads WHERE event = ?", (event,)).fetchone()
+    if not row:
+        # Another worker may have completed and removed the attachment snapshot.
+        if db.execute("SELECT 1 FROM deliveries WHERE event = ? AND revision = 'report' AND status = 'sent'",
+                      (event,)).fetchone():
+            return 0
+        raise ValueError("briefing payload unavailable")
+    filename = f"security-brief-{day.isoformat()}-{slot}.md"
+    print("report:", end=" ")
+    return send(db, event, "report", (filename, row[0]), post=multipart_report)
+
+
+def mark_sent(db, event, revision, message_id):
+    db.execute("BEGIN IMMEDIATE")
+    if db.execute("SELECT 1 FROM deliveries WHERE message_id = ? AND (event, revision) <> (?, ?)",
+                  (message_id, event, revision)).fetchone():
+        raise ValueError("message already belongs to another delivery")
+    changed = db.execute("UPDATE deliveries SET status = 'sent', message_id = ? "
+                         "WHERE event = ? AND revision = ? AND status = 'pending'",
+                         (message_id, event, revision)).rowcount
+    if not changed:
+        if db.execute("SELECT 1 FROM deliveries WHERE event = ? AND revision = ? "
+                      "AND status = 'sent' AND message_id = ?", (event, revision, message_id)).fetchone():
+            return
+        raise ValueError("delivery reservation changed")
+    db.execute("DELETE FROM delivery_evidence WHERE event = ? AND revision = ?", (event, revision))
+    if event.startswith("daily:") and revision == "report":
+        db.execute("DELETE FROM briefing_payloads WHERE event = ?", (event,))
+
+
+def confirm_delivery(db, event, revision, message_id):
+    prior = db.execute("SELECT status FROM deliveries WHERE event = ? AND revision = ?",
+                       (event, revision)).fetchone()
+    if not prior or prior[0] != "pending" or not re.fullmatch(r"[0-9]{16,22}", message_id):
+        raise ValueError("pending delivery and message ID required")
+    db.execute(EVIDENCE_SCHEMA)
+    evidence = db.execute("SELECT expected FROM delivery_evidence WHERE event = ? AND revision = ?",
+                          (event, revision)).fetchone()
+    if not evidence:
+        raise ValueError("legacy pending delivery lacks verification evidence")
+    url = webhook()
+    metadata = discord(url)
+    if str(metadata.get("channel_id")) != CHANNEL:
+        raise ValueError("webhook channel mismatch")
+    receipt = discord(url + "/messages/" + message_id)
+    hook_id = str(metadata.get("id", ""))
+    if (receipt_id(receipt) != message_id or not hook_id
+            or str(receipt.get("webhook_id")) != hook_id):
+        raise ValueError("receipt does not match webhook")
+    verify_receipt(receipt, json.loads(evidence[0]))
+    with db:
+        mark_sent(db, event, revision, message_id)
+    print("confirmed")
+
+
+def read_deliveries(path, event=None, pending=False, revision=None):
+    if not path.exists():
+        return []
+    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        db.row_factory = sqlite3.Row
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'deliveries' AND type = 'table'").fetchone():
+            return []
+        if event is not None and revision is not None:
+            rows = db.execute("SELECT * FROM deliveries WHERE event = ? AND revision = ?", (event, revision))
+        elif event is not None:
+            rows = db.execute("SELECT * FROM deliveries WHERE event = ? ORDER BY at DESC LIMIT 200", (event,))
+        else:
+            rows = db.execute("SELECT * FROM deliveries WHERE status = ? ORDER BY at DESC LIMIT 200",
+                              ("pending" if pending else "sent",))
+        return [dict(row) for row in rows]
+    finally:
+        db.close()
+
+
+def brief_gate(path, now, scheduled=None):
+    if scheduled is not None:
+        if scheduled.strftime("%H%M") in {"0700", "1330"}:
+            return 1
+        if not scheduled <= now < scheduled.replace(second=0, microsecond=0) + timedelta(minutes=30):
+            print("missed briefing window", file=sys.stderr)
+            return 3
+        now = scheduled
+    minute = now.hour * 60 + now.minute
+    if 450 <= minute < 480:
+        slot = "0730"
+    elif 780 <= minute < 810:
+        slot = "1300"
+    elif 420 <= minute < 450 or 810 <= minute < 840:
+        print("outside briefing window", file=sys.stderr)
+        return 1
+    else:
+        print("missed briefing window", file=sys.stderr)
+        return 3
+    event = brief_event(now.date(), slot)
+    statuses = {row["revision"]: row["status"] for row in read_deliveries(path, event)}
+    if "pending" in statuses.values():
+        print("briefing delivery requires reconciliation", file=sys.stderr)
+        return 3
+    if statuses.get("card") == statuses.get("report") == "sent":
+        print("briefing already sent", file=sys.stderr)
+        return 1
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--state", type=Path, default=STATE)
+    actions = parser.add_subparsers(dest="action", required=True)
+    history = actions.add_parser("history")
+    history.add_argument("--event")
+    history.add_argument("--pending", action="store_true")
+    timeline_command = actions.add_parser("timeline")
+    timeline_command.add_argument("--scope", choices=["official", "legacy", "pending"], default="official")
+    timeline_command.add_argument("--as-of", type=datetime.fromisoformat)
+    actions.add_parser("brief-gate")
+    post = actions.add_parser("post")
+    post.add_argument("event")
+    post.add_argument("revision")
+    post.add_argument("card", type=Path)
+    post.add_argument("--dry-run", action="store_true")
+    brief = actions.add_parser("brief")
+    brief.add_argument("date", type=date.fromisoformat)
+    brief.add_argument("slot", choices=["0730", "1300"])
+    brief.add_argument("card", type=Path)
+    brief.add_argument("report", type=Path)
+    brief.add_argument("--dry-run", action="store_true")
+    resume = actions.add_parser("brief-resume")
+    resume.add_argument("date", type=date.fromisoformat)
+    resume.add_argument("slot", choices=["0730", "1300"])
+    confirm = actions.add_parser("confirm")
+    confirm.add_argument("event")
+    confirm.add_argument("revision")
+    confirm.add_argument("message_id")
+    args = parser.parse_args()
+    if args.action == "history":
+        print(json.dumps(read_deliveries(args.state, args.event, args.pending)))
+        return 0
+    if args.action == "brief-gate":
+        return brief_gate(args.state, datetime.now(KST))
+    if args.action == "post":
+        if not KEY.fullmatch(args.event) or not KEY.fullmatch(args.revision):
+            raise ValueError("invalid event or revision")
+        card = json.loads(args.card.read_text(encoding="utf-8-sig"))
+        entries = manifest(card, official=True)
+        if (len(entries) != 1 or entries[0][:2] != (args.event.lower(), args.revision.lower())
+                or entries[0][2] == "digest" or len(card.get("fields", [])) != 1
+                or card["fields"][0].get("event", "").lower() != entries[0][0]):
+            raise ValueError("urgent event and card fields required")
+        body = briefing_payload(card, b"urgent", strict=True)
+        body["embeds"][0].pop("footer")
+        if args.dry_run:
+            print("valid card")
+            return 0
+    if args.action == "brief" and args.dry_run:
+        card = json.loads(args.card.read_text(encoding="utf-8-sig"))
+        report = args.report.read_bytes()
+        validated_brief(args.date, args.slot, card, report)
+        print("valid briefing")
+        return 0
+    if args.action == "timeline":
+        if args.as_of is not None and args.as_of.tzinfo is None:
+            raise ValueError("--as-of requires a timezone offset")
+        rows = []
+        if args.state.exists():
+            from contextlib import closing
+            with closing(sqlite3.connect(args.state.resolve().as_uri() + "?mode=ro", uri=True)) as reader:
+                rows = timeline(reader, args.as_of or datetime.now(UTC), scope=args.scope)
+        print(json.dumps(rows))
+        return 0
+    db = connect(args.state)
+    try:
+        db.execute(DELIVERY_SCHEMA)
+        if args.action == "brief":
+            card = json.loads(args.card.read_text(encoding="utf-8-sig"))
+            return send_brief(db, args.date, args.slot, card, args.report.read_bytes(), strict=True)
+        if args.action == "brief-resume":
+            return send_brief(db, args.date, args.slot)
+        if args.action == "confirm":
+            confirm_delivery(db, args.event, args.revision, args.message_id)
+            return 0
+        return send(db, args.event, args.revision, body, entries=entries)
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except EventConflict as error:
+        print(str(error), file=sys.stderr)
+        sys.exit(3)
+    except HTTPError as error:
+        print(f"Discord rejected or failed request (HTTP {error.code})", file=sys.stderr)
+        sys.exit(2)
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError) as error:
+        print(f"delivery error: {type(error).__name__}", file=sys.stderr)
+        sys.exit(2)

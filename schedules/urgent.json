@@ -1,0 +1,11 @@
+﻿{
+  "name": "중대 침해·취약점 속보",
+  "trigger": "0 2,6,10,14,18,22 * * *",
+  "timezone": "Asia/Seoul",
+  "runs_in": "chat:<fresh-urgent-chat-id>",
+  "results_to": "none",
+  "precheck_script": "urgent_collector.py",
+  "precheck_args": ["scan"],
+  "timeout": 45,
+  "instructions": "urgent_prompt.txt"
+}

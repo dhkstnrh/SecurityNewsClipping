@@ -1,0 +1,11 @@
+﻿{
+  "name": "일간 보안 브리핑 · 디스코드",
+  "trigger": "0,30 7,13 * * *",
+  "timezone": "Asia/Seoul",
+  "runs_in": "new",
+  "results_to": "none",
+  "precheck_script": "schedule_health.py",
+  "precheck_args": ["--gate"],
+  "timeout": 60,
+  "instructions": "daily_prompt.txt"
+}

@@ -1,0 +1,642 @@
+import argparse
+import hashlib
+import html
+import json
+import os
+import re
+import sqlite3
+import sys
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
+from pathlib import Path
+from queue import Empty, Queue
+from threading import Thread
+from time import monotonic
+from urllib.parse import parse_qs, urlsplit
+from urllib.request import Request, urlopen
+from uuid import uuid4
+from xml.etree import ElementTree
+
+ROOT = Path(__file__).resolve().parent
+STATE = Path(os.environ.get("SECURITY_NEWS_STATE", ROOT / ".urgent-news" / "queue.sqlite3")).resolve()
+KEV = "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"
+UTC = timezone.utc
+KST = timezone(timedelta(hours=9))
+BOARDS = {
+    "kisa": ("https://www.boho.or.kr", "/kr/bbs/list.do", "/kr/bbs/view.do",
+             "bbsId=B0000133&menuNo=205020"),
+    "pipc": ("https://pipc.go.kr", "/np/cop/bbs/selectBoardList.do",
+             "/np/cop/bbs/selectBoardArticle.do", "bbsId=BS074&mCode=C020010000"),
+}
+FEEDS = {
+    "boannews": ("news", "https://www.boannews.com/rss/S1N2.xml"),
+    "dailysecu": ("news", "https://www.dailysecu.com/rss/allArticle.xml"),
+    "cisco": ("vendor", "https://sec.cloudapps.cisco.com/security/center/psirtrss20/CiscoSecurityAdvisory.xml"),
+    "fortinet": ("vendor", "https://filestore.fortinet.com/fortiguard/rss/ir.xml"),
+    "cisa-kev": ("kev", "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"),
+    "msrc": ("vendor", "https://api.msrc.microsoft.com/update-guide/rss"),
+    "cert-eu": ("vendor", "https://cert.europa.eu/publications/security-advisories-rss"),
+    "github": ("github", "https://api.github.com/advisories?type=reviewed&severity=critical&sort=updated&direction=desc&per_page=50"),
+    "bleepingcomputer": ("english-news", "https://www.bleepingcomputer.com/feed/"),
+    **{source: ("official", origin + path + "?" + query)
+       for source, (origin, path, _, query) in BOARDS.items()},
+}
+ARTICLE_HOSTS = {
+    "msrc": {"msrc.microsoft.com"},
+    "cert-eu": {"cert.europa.eu"},
+    "github": {"github.com"},
+    "bleepingcomputer": {"www.bleepingcomputer.com"},
+    "boannews": {"boannews.com", "www.boannews.com"},
+    "dailysecu": {"dailysecu.com", "www.dailysecu.com"},
+    "cisco": {"sec.cloudapps.cisco.com", "www.cisco.com", "tools.cisco.com"},
+    "fortinet": {"fortiguard.fortinet.com", "www.fortiguard.com"},
+    "cisa-kev": {"www.cisa.gov"},
+    "kisa": {"www.boho.or.kr"},
+    "pipc": {"pipc.go.kr"},
+}
+CVE = re.compile(r"\bCVE-\d{4}-\d{4,}\b", re.I)
+INCIDENT = re.compile(
+    r"랜섬웨어|디도스|DDoS|해킹|침해|침투|뚫려|사이버\s*공격|개인\s*정보.{0,12}(유출|탈취|노출)|"
+    r"(유출|탈취).{0,12}(정보|계정)|서비스\s*(장애|중단)|공급망\s*공격", re.I
+)
+SEVERE = re.compile(
+    r"대규모|전국|최대\s*규모|확산|긴급|중대|마비|핵심\s*(시설|서비스)|병원|"
+    r"공공기관|금융|통신사|국무부|국방부|사이버사령부|고객\s*정보|\d[\d,.]*\s*(만|억)\s*[명건]|"
+    r"제로데이|zero[- ]day|실제\s*악용|악용\s*(확인|정황)|치명적|\bcritical\b|"
+    r"actively exploited|active exploitation|exploited in the wild|exploitation in the wild", re.I
+)
+PRIVACY_IMPACT = re.compile(r"개인\s*정보|고객\s*정보|회원\s*정보")
+IMPACT_COUNT = re.compile(r"(?<![\d,])(\d[\d,]{0,14})(?:\s*만\s*(\d[\d,]{0,4}))?\s*(?:명|건)")
+LOOKBACK = timedelta(hours=36)
+CLAIM_TIMEOUT = timedelta(minutes=30)
+RETRY_HOURS = (4, 8, 16, 24)
+MAX_BYTES = 8 * 1024 * 1024
+SCAN_SECONDS = 30
+CLAIM_LIMIT = 25
+BOARD_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+KISA_ADVISORY = re.compile(r"(?:보안\s*)?업데이트\s*권고|취약점|보안\s*패치")
+KISA_INCIDENT = re.compile(
+    r"침해사고\s*(?:발생|확인)|공급망\s*(?:공격|침해)|계정\s*탈취.*피싱|"
+    r"랜섬웨어.*(?:확산|공격)|(?:유포|확산).*악성"
+)
+CRITICAL_ADVISORY = re.compile(
+    r"제로\s*데이|zero[- ]day|치명적|\bcritical\b|"
+    r"(?:실제|실전)\s*악용|악용\s*(?:사례|확인|정황)|"
+    r"actively exploited|exploited in the wild|"
+    r"인증\s*(?:없(?:이|는)|전).{0,40}원격\s*코드\s*실행|"
+    r"CVSS[^0-9]{0,8}(?:v?\d(?:\.\d)?[^0-9]{0,16})?(?:9\.\d|10\.0)\b", re.I
+)
+PIPC_BREACH = re.compile(
+    r"(?:개인\s*정보|고객\s*정보|회원\s*정보).{0,16}(?:유출|탈취|노출)|해킹|침해사고"
+)
+PIPC_RESPONSE = re.compile(r"조사|제재|과징금|과태료|확인|긴급|신고|수사|결과")
+PIPC_ADMIN = re.compile(r"예방|모의\s*훈련|공모|안내서|가이드라인|교육|캠페인|설명회")
+
+
+def clean(value):
+    value = html.unescape(value or "")
+    value = re.sub(r"<[^>]*>", " ", value)
+    return " ".join(value.split())
+
+
+def timestamp(value, fallback=None):
+    if not value:
+        return None
+    try:
+        try:
+            value = value.strip()
+            date = datetime.fromisoformat(value.removesuffix("Z") + "+00:00" if value.endswith("Z") else value)
+        except ValueError:
+            date = parsedate_to_datetime(value.strip())
+        if date.tzinfo is None:
+            if fallback is None:
+                return None
+            date = date.replace(tzinfo=fallback)
+        return date.astimezone(UTC)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def make_item(source, source_id, kind, url, title, details, published, updated, now, material=None):
+    parsed = urlsplit(url)
+    if (parsed.scheme not in {"https", "http"} or parsed.hostname not in ARTICLE_HOSTS[source]
+            or parsed.username is not None or parsed.port not in {None, 443, 80}):
+        return None
+    url = parsed._replace(scheme="https", netloc=parsed.hostname, fragment="").geturl()
+    title, details = clean(title), clean(details)
+    if not title:
+        return None
+    cves = sorted(set(CVE.findall(f"{source_id} {title} {details}".upper())))
+    text = title + " " + details
+    large_privacy_incident = PRIVACY_IMPACT.search(title) and any(
+        remainder or int(count.replace(",", "")) >= 10_000
+        for count, remainder in IMPACT_COUNT.findall(title)
+    )
+    if kind == "news" and not (
+        (SEVERE.search(text) or large_privacy_incident)
+        and (INCIDENT.search(title) or CVE.search(title) or SEVERE.search(title))
+    ):
+        return None
+    if kind == "english-news" and not re.search(
+        r"ransomware|data breach|stolen data|actively exploited|zero.day|confirmed exploitation|critical.{0,30}CVE",
+        text, re.I
+    ):
+        return None
+    if kind == "vendor" and not (SEVERE.search(title + " " + details) or
+                                 re.search(r"CVSSv?\d*(?:\.\d)?\s+Score:\s*(?:9\.\d|10\.0)\b", details, re.I)):
+        return None
+    if not (published or updated) or max(filter(None, (published, updated))) > now + timedelta(minutes=10):
+        return None
+    source_id = source_id.strip() or url
+    identity = f"{source}\n{source_id}"
+    fingerprint = json.dumps([identity, title.casefold(), details.casefold()], ensure_ascii=False)
+    if material is not None:
+        fingerprint = json.dumps([identity, material], sort_keys=True, ensure_ascii=False)
+    return {
+        "id": hashlib.sha256(fingerprint.encode()).hexdigest(),
+        "identity": identity,
+        "source": source,
+        "source_id": source_id,
+        "category": kind,
+        "url": url,
+        "title": title[:350],
+        "cves": cves[:20],
+        "published": published.isoformat() if published else None,
+        "updated": updated.isoformat() if updated else None,
+        "observed": now.isoformat(),
+    }
+
+
+def record_entry(stats, title, published, updated, source_id=None, url=None):
+    if stats is None:
+        return
+    stats["parsed"] += 1
+    latest = max(filter(None, (published, updated)), default=None)
+    if latest:
+        dated = {"title": clean(title)[:350], "utc": latest.isoformat()}
+        if source_id:
+            dated.update(source_id=source_id, url=url, date=latest.astimezone(KST).date().isoformat())
+        if stats["latest"] is None or dated["utc"] > stats["latest"]["utc"]:
+            stats["latest"] = dated
+
+
+class BoardList(HTMLParser):
+    def __init__(self, source):
+        super().__init__()
+        self.origin, _, self.path, self.query = BOARDS[source]
+        self.board_id = parse_qs(self.query)["bbsId"]
+        self.rows = {}
+        self.cells = None
+        self.cell = None
+        self.link_id = None
+        self.title = None
+        self.in_title = False
+        self.badge = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "tr":
+            self.cells, self.cell, self.link_id, self.title = [], None, None, None
+            self.in_title = self.badge = False
+        if self.cells is None:
+            return
+        attrs = dict(attrs)
+        if tag == "td":
+            self.cell = []
+        elif tag == "a" and self.cell is not None:
+            url = urlsplit(attrs.get("href") or "")
+            query = parse_qs(url.query)
+            ids = query.get("nttId", [])
+            if (not url.scheme and not url.netloc and url.path == self.path
+                    and query.get("bbsId") == self.board_id and len(ids) == 1
+                    and re.fullmatch(r"[0-9]+", ids[0])):
+                self.link_id, self.title, self.in_title = ids[0], [], True
+        elif tag == "span" and self.in_title and "new" in (attrs.get("class") or "").split():
+            self.badge = True
+
+    def handle_data(self, data):
+        if self.cell is not None:
+            self.cell.append(data)
+        if self.in_title and not self.badge:
+            self.title.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "span":
+            self.badge = False
+        elif tag == "a":
+            self.in_title = False
+        elif tag == "td" and self.cell is not None:
+            self.cells.append("".join(self.cell).strip())
+            self.cell = None
+        elif tag == "tr" and self.cells is not None:
+            date = next((cell for cell in self.cells if BOARD_DATE.fullmatch(cell)), "")
+            published = timestamp(date, KST)
+            title = clean("".join(self.title or ()))
+            if self.link_id and title and published:
+                url = f"{self.origin}{self.path}?{self.query}&nttId={self.link_id}"
+                self.rows.setdefault(self.link_id, (url, title, published))
+            self.cells = self.cell = None
+
+
+def board_date_is_recent(published, now):
+    # The board gives a KST calendar date. Include days overlapping the lookback.
+    return published + timedelta(days=1) > now - LOOKBACK
+
+
+class KisaArticle(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.depth = 0
+        self.complete = False
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "div" and not self.complete:
+            if self.depth or "content_html" in (dict(attrs).get("class") or "").split():
+                self.depth += 1
+
+    def handle_endtag(self, tag):
+        if tag == "div" and self.depth:
+            self.depth -= 1
+            self.complete = self.depth == 0
+
+    def handle_data(self, data):
+        if self.depth:
+            self.parts.append(data)
+
+
+def kisa_advisory_text(url, deadline=None):
+    failures = []
+    for _ in range(2):
+        try:
+            _, body = download(url, deadline) if deadline else download(url)
+            article = KisaArticle()
+            article.feed(body.decode("utf-8"))
+            article.close()
+            content = clean(" ".join(article.parts))
+            if not article.complete or not content:
+                raise ValueError("KISA advisory body missing")
+            return content
+        except (OSError, ValueError) as exc:
+            failures.append(type(exc).__name__)
+    print(f"kisa advisory {urlsplit(url).query.rsplit('&', 1)[-1]}: {'/'.join(failures)}", file=sys.stderr)
+    return None
+
+
+def bounded_map(keys, work, deadline, workers):
+    jobs, results = Queue(), Queue()
+    for key in keys:
+        jobs.put(key)
+
+    def run():
+        while monotonic() < deadline:
+            try:
+                key = jobs.get_nowait()
+            except Empty:
+                return
+            results.put((key, work(key)))
+
+    for _ in range(min(workers, len(keys))):
+        Thread(target=run, daemon=True).start()
+    completed = {}
+    while len(completed) < len(keys):
+        try:
+            key, value = results.get(timeout=max(0, deadline - monotonic()))
+        except Empty:
+            break
+        completed[key] = value
+    return completed
+
+
+def parse_board(source, body, now, stats, deadline=None):
+    board = BoardList(source)
+    board.feed(body.decode("utf-8"))
+    board.close()
+    for source_id, (url, title, published) in board.rows.items():
+        record_entry(stats, title, published, None, source_id, url)
+
+    advisories = {}
+    if source == "kisa":
+        urls = [url for url, title, published in board.rows.values()
+                if KISA_ADVISORY.search(title) and now - timedelta(days=7) < published <= now]
+        if urls:
+            completed = bounded_map(urls, lambda url: kisa_advisory_text(url, deadline) if deadline
+                                    else kisa_advisory_text(url), deadline or (monotonic() + 25), 8)
+            advisories = {url: completed.get(url) for url in urls}
+    if stats is not None:
+        stats["partial"] = sum(value is None for value in advisories.values())
+    for source_id, (url, title, published) in board.rows.items():
+        if url in advisories and advisories[url] is None and not CRITICAL_ADVISORY.search(title):
+            continue
+        details = advisories.get(url) or ""
+        if source == "kisa":
+            selected = KISA_INCIDENT.search(title) or (
+                KISA_ADVISORY.search(title) and CRITICAL_ADVISORY.search(f"{title} {details}")
+            )
+        else:
+            selected = (PIPC_BREACH.search(title) and PIPC_RESPONSE.search(title)
+                        and not PIPC_ADMIN.search(title))
+        if selected:
+            yield make_item(source, source_id, "official", url, title, details, published, None, now)
+
+
+def parse_feed(source, kind, body, now, stats=None, deadline=None):
+    if kind == "official":
+        yield from parse_board(source, body, now, stats, deadline)
+        return
+    if kind == "github":
+        rows = json.loads(body)
+        if not isinstance(rows, list):
+            raise ValueError("invalid GitHub advisory list")
+        for row in rows:
+            published, updated = timestamp(row["published_at"]), timestamp(row["updated_at"])
+            record_entry(stats, row["summary"], published, updated)
+            packages = sorted(json.dumps({key: vulnerability.get(key) for key in
+                                          ("package", "vulnerable_version_range", "first_patched_version",
+                                           "vulnerable_functions")}, sort_keys=True)
+                              for vulnerability in row.get("vulnerabilities", []))
+            material = [row.get("cve_id"), row.get("withdrawn_at"), row.get("severity"), packages,
+                        row.get("cvss_severities") or row.get("cvss"),
+                        sorted(item.get("cwe_id", "") for item in row.get("cwes", []))]
+            yield make_item(source, row["ghsa_id"], kind, row["html_url"], row["summary"],
+                            row.get("cve_id") or "", published, updated, now, material)
+        return
+    if kind == "kev":
+        rows = json.loads(body)["vulnerabilities"]
+        if not isinstance(rows, list):
+            raise ValueError("invalid KEV catalog")
+        for row in rows:
+            cve = row["cveID"]
+            if not CVE.fullmatch(cve):
+                continue
+            date = datetime.fromisoformat(row["dateAdded"]).replace(tzinfo=UTC)
+            record_entry(stats, row["vulnerabilityName"], date, None)
+            details = " ".join(str(row.get(key, "")) for key in (
+                "shortDescription", "requiredAction", "dueDate", "knownRansomwareCampaignUse", "notes"
+            ))
+            yield make_item(source, cve, kind, f"{KEV}?search={cve}",
+                            row["vulnerabilityName"], details, date, None, now)
+        return
+
+    if re.search(rb"<!\s*(DOCTYPE|ENTITY)", body, re.I) or b"\x00" in body[:16]:
+        raise ValueError("unsupported feed XML")
+    root = ElementTree.fromstring(body)
+    if root.tag.rsplit("}", 1)[-1].lower() not in {"rss", "rdf", "feed"}:
+        raise ValueError("not a feed")
+    for row in root.iter():
+        if row.tag.rsplit("}", 1)[-1] not in {"item", "entry"}:
+            continue
+        fields = {}
+        for node in row:
+            key = node.tag.rsplit("}", 1)[-1]
+            if key == "link" and node.get("rel", "alternate") != "alternate":
+                continue
+            fields.setdefault(key, "".join(node.itertext()).strip() or node.get("href", ""))
+        url = fields.get("link", "")
+        fallback = KST if kind == "news" else UTC if source == "cisco" else None
+        pubdate = fields.get("pubDate") or fields.get("published") or fields.get("date")
+        if source == "cert-eu" and pubdate:
+            pubdate = re.sub(r" (CEST|CET)$", lambda m: " +0200" if m[1] == "CEST" else " +0100", pubdate)
+        published = timestamp(pubdate, fallback)
+        updated = timestamp(fields.get("updated") or fields.get("modified"), fallback)
+        record_entry(stats, fields.get("title"), published, updated)
+        try:
+            yield make_item(source, fields.get("guid") or fields.get("id") or url, kind, url,
+                            fields.get("title"), fields.get("description") or fields.get("summary"),
+                            published, updated, now)
+        except ValueError:
+            continue
+
+
+def download(url, deadline=None, timeout=8):
+    deadline = deadline or (monotonic() + timeout)
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise TimeoutError("feed deadline")
+    request = Request(url, headers={"User-Agent": "SecurityNewsClipping/1.0"})
+    with urlopen(request, timeout=min(timeout, remaining)) as response:
+        body = bytearray()
+        while monotonic() < deadline:
+            chunk = response.read1(65536)
+            if not chunk:
+                return response.status, bytes(body)
+            body.extend(chunk)
+            if len(body) > MAX_BYTES:
+                raise ValueError("feed exceeds limit")
+        raise TimeoutError("feed deadline")
+
+
+def fetch(source, now, details=False, telemetry=None, deadline=None):
+    kind, url = FEEDS[source]
+    stats = {"source": source, "http": None, "parsed": 0, "latest": None}
+    try:
+        stats["http"], body = download(url, deadline, 14 if source == "cert-eu" else 8) if deadline else download(url)
+        stats["bytes"] = len(body)
+        parse_deadline = deadline - 1 if deadline and kind == "official" else deadline
+        items = [item for item in parse_feed(source, kind, body, now, stats, parse_deadline) if item]
+        if not stats["parsed"] or stats["latest"] is None:
+            raise ValueError("feed has no dated entries")
+        stats["matched_before_lookback"] = len(items)
+        print(f"{source}: HTTP {stats['http']}, {len(body)} bytes, {len(items)} matched", file=sys.stderr)
+        return items
+    except Exception as exc:
+        stats["http"] = getattr(exc, "code", stats["http"])
+        stats["error"] = type(exc).__name__
+        print(f"{source}: {type(exc).__name__}", file=sys.stderr)
+        return None
+    finally:
+        if telemetry is not None:
+            telemetry[source] = stats
+        if details:
+            print(json.dumps(stats), file=sys.stderr)
+
+
+def connect(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path, timeout=5)
+    db.execute("""CREATE TABLE IF NOT EXISTS candidates (
+        id TEXT PRIMARY KEY, identity TEXT NOT NULL, observed TEXT NOT NULL,
+        content TEXT NOT NULL, disposition TEXT
+    )""")
+    db.execute("CREATE INDEX IF NOT EXISTS candidates_identity ON candidates (identity)")
+    db.execute("CREATE INDEX IF NOT EXISTS candidates_pending ON candidates (observed, id) WHERE disposition IS NULL")
+    db.execute("""CREATE TABLE IF NOT EXISTS review_attempts (
+        candidate_id TEXT PRIMARY KEY, attempts INTEGER NOT NULL,
+        available_at TEXT NOT NULL, claim_token TEXT NOT NULL
+    )""")
+    return db
+
+
+REVIEWABLE = """
+    FROM candidates AS c LEFT JOIN review_attempts AS r ON c.id = r.candidate_id
+    WHERE c.disposition IS NULL AND (r.available_at IS NULL OR r.available_at <= ?)
+"""
+
+
+def collect(db, batches, now):
+    floor = (now - LOOKBACK).isoformat()
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        for batch in batches:
+            for item in batch or ():
+                latest = max(item["published"] or "", item["updated"] or "")
+                recent = (board_date_is_recent(datetime.fromisoformat(latest), now)
+                          if item["category"] == "official" else latest >= floor)
+                if item["source"] == "kisa" and KISA_ADVISORY.search(item["title"]):
+                    recent = datetime.fromisoformat(latest) > now - timedelta(days=7)
+                if not recent:
+                    if not db.execute(
+                        "SELECT 1 FROM candidates WHERE identity = ?", (item["identity"],)
+                    ).fetchone():
+                        continue
+                db.execute(
+                    "INSERT OR IGNORE INTO candidates (id, identity, observed, content) VALUES (?, ?, ?, ?)",
+                    (item["id"], item["identity"], item["observed"], json.dumps(item, ensure_ascii=False)),
+                )
+        count = db.execute("SELECT count(*) " + REVIEWABLE, (now.isoformat(),)).fetchone()[0]
+    return count
+
+
+def claim_reviews(db, now):
+    token = uuid4().hex
+    available_at = (now + CLAIM_TIMEOUT).isoformat()
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = db.execute("SELECT c.id, c.content " + REVIEWABLE +
+                          " ORDER BY coalesce(r.attempts, 0), c.observed, c.id LIMIT ?",
+                          (now.isoformat(), CLAIM_LIMIT)).fetchall()
+        db.executemany("""INSERT INTO review_attempts VALUES (?, 1, ?, ?)
+            ON CONFLICT(candidate_id) DO UPDATE SET attempts = attempts + 1,
+            available_at = excluded.available_at, claim_token = excluded.claim_token""",
+            [(candidate_id, available_at, token) for candidate_id, _ in rows])
+    return {"claim": token if rows else None, "candidates": [json.loads(content) for _, content in rows]}
+
+
+def apply_review(db, candidate_ids, disposition, claim, now):
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        for candidate_id in set(candidate_ids):
+            exists = db.execute("SELECT 1 FROM candidates WHERE id = ?", (candidate_id,)).fetchone()
+            if not exists:
+                raise ValueError("unknown candidate ID")
+            review = db.execute("SELECT attempts, claim_token, available_at FROM review_attempts WHERE candidate_id = ?",
+                                (candidate_id,)).fetchone()
+            if claim is not None and (not claim or not review or review[1] != claim or review[2] <= now.isoformat()):
+                raise ValueError("claim superseded")
+            if claim is None and review and review[1]:
+                raise ValueError("claim token required")
+            if disposition == "deferred":
+                delay = RETRY_HOURS[min(review[0], len(RETRY_HOURS)) - 1]
+                db.execute("UPDATE review_attempts SET available_at = ?, claim_token = '' WHERE candidate_id = ?",
+                           ((now + timedelta(hours=delay)).isoformat(), candidate_id))
+            else:
+                db.execute("UPDATE candidates SET disposition = ? WHERE id = ? AND disposition IS NULL",
+                           (disposition, candidate_id))
+
+
+def source_health(db, telemetry, now):
+    db.execute("""CREATE TABLE IF NOT EXISTS source_health (
+        source TEXT PRIMARY KEY, checked TEXT NOT NULL, success TEXT, latest TEXT,
+        streak INTEGER NOT NULL, status TEXT NOT NULL)""")
+    changes = []
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        for source, stats in telemetry.items():
+            old = db.execute("SELECT success, latest, streak, status FROM source_health WHERE source = ?",
+                             (source,)).fetchone()
+            success, latest, streak, previous = old or (None, None, 0, None)
+            if stats.get("error"):
+                streak += 1
+                status = "long_outage" if streak >= 6 else "failed"
+            else:
+                latest = stats["latest"]["utc"]
+                if stats.get("partial"):
+                    streak += 1
+                    status = "long_outage" if streak >= 6 else "partial"
+                else:
+                    streak = 0
+                    success = now.isoformat()
+                    status = "quiet" if datetime.fromisoformat(latest) < now - timedelta(days=7) else "ok"
+            db.execute("INSERT OR REPLACE INTO source_health VALUES (?, ?, ?, ?, ?, ?)",
+                       (source, now.isoformat(), success, latest, streak, status))
+            if status != previous and (previous or status != "ok"):
+                changes.append({"source": source, "from": previous, "to": status})
+    return changes
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--state", type=Path, default=STATE)
+    commands = parser.add_subparsers(dest="command", required=True)
+    scan = commands.add_parser("scan")
+    scan.add_argument("--probe", action="store_true", help="Fetch feeds without reading or writing the queue")
+    scan.add_argument("--details", action="store_true", help="Log entry counts and latest untrusted titles")
+    commands.add_parser("pending")
+    commands.add_parser("health")
+    commands.add_parser("claim")
+    ack = commands.add_parser("ack")
+    ack.add_argument("disposition", choices=["processed", "rejected"])
+    ack.add_argument("ids", nargs="+")
+    ack.add_argument("--claim")
+    defer = commands.add_parser("defer")
+    defer.add_argument("ids", nargs="+")
+    defer.add_argument("--claim", required=True)
+    args = parser.parse_args()
+    if args.command == "scan":
+        now = datetime.now(UTC)
+        deadline = monotonic() + SCAN_SECONDS
+
+        def fetch_with_stats(source):
+            observed = {}
+            batch = fetch(source, now, args.details, observed, deadline)
+            return batch, observed.get(source, {"error": "MissingTelemetry"})
+
+        completed = bounded_map(FEEDS, fetch_with_stats, deadline, len(FEEDS))
+        results = [completed.get(source, (None, {"error": "ScanDeadline"})) for source in FEEDS]
+        batches = [batch for batch, _ in results]
+        telemetry = dict(zip(FEEDS, (stats for _, stats in results)))
+        if args.probe:
+            return 0 if all(batch is not None and not stats.get("partial") for batch, stats in results) else 2
+    else:
+        batches = []
+    db = connect(args.state)
+    try:
+        if args.command == "scan":
+            count = collect(db, batches, now)
+            changes = source_health(db, telemetry, now)
+            pending = db.execute("SELECT count(*) FROM candidates WHERE disposition IS NULL").fetchone()[0]
+            failed = [source for source, batch in zip(FEEDS, batches) if batch is None]
+            print(json.dumps({"reviewable": count, "pending": pending, "failed_sources": failed, "health_changes": changes}),
+                  file=sys.stderr)
+            if count:
+                return 0
+            if len(failed) == len(FEEDS):
+                return 2
+            return 3 if failed or any(stats.get("partial") for stats in telemetry.values()) else 1
+        if args.command == "health":
+            db.row_factory = sqlite3.Row
+            has_health = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'source_health'").fetchone()
+            rows = [dict(row) for row in db.execute("SELECT * FROM source_health ORDER BY source")] if has_health else []
+            print(json.dumps(rows))
+        elif args.command == "pending":
+            items = [json.loads(row[0]) for row in db.execute(
+                "SELECT content FROM candidates WHERE disposition IS NULL ORDER BY observed, id LIMIT 200"
+            )]
+            # ASCII JSON is portable through the Windows scheduler and contains only untrusted metadata.
+            print(json.dumps(items))
+        elif args.command == "claim":
+            print(json.dumps(claim_reviews(db, datetime.now(UTC))))
+        else:
+            disposition = args.disposition if args.command == "ack" else "deferred"
+            apply_review(db, args.ids, disposition, args.claim, datetime.now(UTC))
+        return 0
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, sqlite3.Error, ValueError) as error:
+        print(f"collector error: {type(error).__name__}", file=sys.stderr)
+        sys.exit(2)
