@@ -1,6 +1,7 @@
 """Inspect the two local Orca schedules without triggering any external delivery."""
 import argparse
 import json
+import os
 import re
 import sqlite3
 import subprocess
@@ -16,14 +17,19 @@ SCHEDULES = {
     "일간 보안 브리핑 · 디스코드": (7 * 60 + 30, 13 * 60),
     "중대 침해·취약점 속보": tuple(hour * 60 for hour in (2, 6, 10, 14, 18, 22)),
 }
+URGENT_RESULTS = {
+    "sent": ("sent", True), "quiet": ("quiet", False),
+    "deferred": ("deferred", False), "sent_deferred": ("sent_deferred", True),
+    "partial_failure": ("partial_failure", None), "failed": ("failed", False),
+}
 
 
-def orca(*args):
-    import os
-    executable = os.environ.get("ORCA_CLI_COMMAND") or ("orca" if sys.platform == "win32" else "orca-ide")
+def orca(*args, executable=None):
+    executable = executable or os.environ.get("ORCA_CLI_COMMAND") or (
+        "orca" if sys.platform == "win32" else "orca-ide")
     result = subprocess.run([executable, "automations", *args, "--environment", "local", "--json"],
                             capture_output=True, timeout=18, check=True)
-    document = json.loads(result.stdout)
+    document = json.loads(result.stdout.decode("utf-8-sig"))
     if not document.get("ok"):
         raise ValueError("Orca query failed")
     return document["result"]
@@ -78,8 +84,16 @@ def slot_state(runs, slot, *, daily_state=None, urgent_state=None):
             content = str(captured.get("content") or "").strip()
             if captured.get("truncated"):
                 return "completion_unverified"
+            lines = content.splitlines()
+            result = None
+            if lines and lines[0].startswith("URGENT_RESULT "):
+                result = URGENT_RESULTS.get(lines.pop(0).split(" ", 1)[1])
+                if result is None or (result[1] is not None and result[1] != bool(lines)):
+                    return "completion_unverified"
+                if not lines:
+                    return result[0]
             receipt_pattern = re.compile(r"DISCORD_RECEIPT ([\w.:-]{1,160}) ([\w.:-]{1,160})", re.ASCII)
-            matches = [receipt_pattern.fullmatch(line) for line in content.splitlines()]
+            matches = [receipt_pattern.fullmatch(line) for line in lines]
             if 0 < len(matches) <= 25 and all(matches):
                 states = set()
                 for match in matches:
@@ -89,17 +103,23 @@ def slot_state(runs, slot, *, daily_state=None, urgent_state=None):
                         states.add("ok")
                     else:
                         states.add("ledger_pending" if items and items[0]["status"] == "pending" else "ledger_missing")
-                return next(status for status in ("ledger_pending", "ledger_missing", "ok") if status in states)
+                return next((status for status in ("ledger_pending", "ledger_missing") if status in states),
+                            result[0] if result else "ok")
             return "quiet" if content in {"NO_REPLY", "DISCORD_NO_ALERT"} else "completion_unverified"
         return "ok"
     if status == "skipped_precheck":
         code = (row.get("precheckResult") or {}).get("exitCode")
+        if urgent_state is not None and code in {2, 3}:
+            return "source_failure" if code == 2 else "source_partial"
         return {1: "quiet", 2: "precheck_failure", 3: "precheck_attention"}.get(code, "precheck_error")
     return status or "unknown"
 
 
-def snapshot(now, state=STATE):
-    jobs = orca("list")["automations"]
+def snapshot(now, state=STATE, executable=None):
+    def query(*args):
+        return orca(*args, executable=executable) if executable else orca(*args)
+
+    jobs = query("list")["automations"]
 
     def check(name):
         matches = [job for job in jobs if job["name"] == name]
@@ -109,9 +129,9 @@ def snapshot(now, state=STATE):
         if not job["enabled"]:
             return "disabled"
         try:
-            runs = orca("runs", "--id", job["id"], "--limit", "100")["runs"]
+            runs = query("runs", "--id", job["id"], "--limit", "100")["runs"]
             latest = expected_slot(now, SCHEDULES[name])
-            midnight = latest.replace(hour=0, minute=0)
+            midnight = latest.replace(hour=0, minute=0, second=0, microsecond=0)
             daily_state = state if SCHEDULES[name] == (450, 780) else None
             minutes = (420, 450, 780, 810) if daily_state is not None else SCHEDULES[name]
             slots = [midnight + timedelta(days=offset, minutes=minute)
@@ -139,7 +159,7 @@ def transitions(db, states, now):
         changes = {}
         for name, status in states.items():
             old = db.execute("SELECT status FROM schedule_health WHERE name = ?", (name,)).fetchone()
-            if (old and old[0] != status) or (not old and status not in {"ok", "quiet"}):
+            if (old and old[0] != status) or (not old and status not in {"ok", "quiet", "sent"}):
                 changes[name] = status
             db.execute("INSERT OR REPLACE INTO schedule_health VALUES (?, ?, ?)",
                        (name, status, now.isoformat()))
@@ -162,7 +182,7 @@ def persist_snapshot(db, states, now):
                     ON CONFLICT(name, slot) DO UPDATE SET status = excluded.status,
                     first_issue = coalesce(schedule_slots.first_issue, excluded.first_issue),
                     checked = excluded.checked""",
-                           (name, slot, status, None if status in {"ok", "quiet"} else status, now.isoformat()))
+                           (name, slot, status, None if status in {"ok", "quiet", "sent"} else status, now.isoformat()))
     changed = transitions(db, slots, now)
     with db:
         db.execute("DELETE FROM schedule_slots WHERE slot < ?", ((now - timedelta(days=30)).isoformat(),))
@@ -176,6 +196,7 @@ def main():
     parser.add_argument("--gate", action="store_true")
     parser.add_argument("--scheduled-at", type=datetime.fromisoformat)
     parser.add_argument("--probe", action="store_true")
+    parser.add_argument("--orca-cli", help="Absolute Orca executable for scheduler shells with a different PATH")
     parser.add_argument("--recorded", action="store_true", help="Read recent persisted slot observations")
     args = parser.parse_args()
     if args.scheduled_at is not None and (not args.gate or args.scheduled_at.tzinfo is None):
@@ -193,7 +214,7 @@ def main():
         return 0
     now = datetime.now(KST)
     try:
-        states = snapshot(now, args.state)
+        states = snapshot(now, args.state, args.orca_cli)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         states = dict.fromkeys(SCHEDULES, "orca_unavailable")
     if args.probe:
@@ -207,7 +228,13 @@ def main():
         except (OSError, sqlite3.Error):
             print("local schedule health unavailable", file=sys.stderr)
     scheduled = args.scheduled_at.astimezone(KST) if args.scheduled_at else None
-    return brief_gate(args.state, datetime.now(KST), scheduled) if args.gate else 0
+    if not args.gate:
+        return 0
+    try:
+        return brief_gate(args.state, datetime.now(KST), scheduled)
+    except (OSError, sqlite3.Error):
+        print("briefing ledger unavailable", file=sys.stderr)
+        return 3
 
 
 if __name__ == "__main__":

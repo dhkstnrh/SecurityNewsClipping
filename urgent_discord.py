@@ -4,15 +4,18 @@ import os
 import re
 import sqlite3
 import sys
+from contextlib import closing
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
 from urgent_collector import UTC, KST, STATE, connect
 
 from editorial import EventConflict, direct_link, manifest, reserve, timeline, validate_weekly, weekly_required
+from quality import save_week
 
 
 def local_setting(name):
@@ -146,6 +149,9 @@ def send(db, event, revision, body, *, post=None, entries=(), snapshot=None):
             db.execute("INSERT INTO briefing_payloads VALUES (?, ?, ?) "
                        "ON CONFLICT(event) DO UPDATE SET card=excluded.card, report=excluded.report",
                        (event, *snapshot))
+            db.execute("CREATE TABLE IF NOT EXISTS quality_briefs (event TEXT PRIMARY KEY, selected INTEGER)")
+            db.execute("INSERT OR REPLACE INTO quality_briefs VALUES (?, ?)",
+                       (event, len({entry[0] for entry in entries if entry[2] != "digest"})))
         db.execute(EVIDENCE_SCHEMA)
         db.execute("INSERT OR REPLACE INTO delivery_evidence VALUES (?, ?, ?)",
                    (event, revision, json.dumps(expected)))
@@ -167,6 +173,7 @@ def send(db, event, revision, body, *, post=None, entries=(), snapshot=None):
                     db.execute("DELETE FROM delivery_evidence WHERE event = ? AND revision = ?", (event, revision))
                     if snapshot is not None:
                         db.execute("DELETE FROM briefing_payloads WHERE event = ?", (event,))
+                        db.execute("DELETE FROM quality_briefs WHERE event = ?", (event,))
         raise
     if metadata.get("id") and str(receipt.get("webhook_id")) != str(metadata["id"]):
         raise ValueError("receipt does not match webhook")
@@ -193,6 +200,10 @@ def multipart_report(url, report):
 
 def brief_event(day, slot):
     return f"daily:{day.isoformat()}:{slot}"
+
+
+def briefing_today():
+    return datetime.now(KST).date()
 
 
 def briefing_payload(card, report, *, strict=False):
@@ -291,6 +302,33 @@ def mark_sent(db, event, revision, message_id):
     db.execute("DELETE FROM delivery_evidence WHERE event = ? AND revision = ?", (event, revision))
     if event.startswith("daily:") and revision == "report":
         db.execute("DELETE FROM briefing_payloads WHERE event = ?", (event,))
+        _, raw_day, slot = event.split(":")
+        day = date.fromisoformat(raw_day)
+        if weekly_required(day, slot):
+            save_week(db, day, KST, UTC)
+
+
+def briefing_window(path, day, slot):
+    cutoff = datetime.combine(day, datetime.min.time(), KST) + timedelta(
+        minutes=450 if slot == "0730" else 780)
+    previous = []
+    if path.exists():
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as reader:
+            if reader.execute("SELECT 1 FROM sqlite_master WHERE name='deliveries'").fetchone():
+                previous = reader.execute(
+                    "SELECT event FROM deliveries WHERE event LIKE 'daily:%' AND event < ? "
+                    "AND revision IN ('card','report') AND status='sent' AND message_id IS NOT NULL "
+                    "GROUP BY event HAVING count(*) = 2 ORDER BY event DESC LIMIT 1",
+                    (brief_event(day, slot),)).fetchall()
+    start = None
+    if previous:
+        _, raw_day, previous_slot = previous[0][0].split(":")
+        start = datetime.fromisoformat(raw_day).replace(
+            hour=int(previous_slot[:2]), minute=int(previous_slot[2:]), tzinfo=KST)
+    if slot == "0730" and day.weekday() == 0:
+        weekend = (cutoff - timedelta(days=3)).replace(hour=13, minute=0)
+        start = min(start, weekend) if start else weekend
+    return {"start": start.isoformat() if start else None, "cutoff": cutoff.isoformat()}
 
 
 def confirm_delivery(db, event, revision, message_id):
@@ -316,6 +354,51 @@ def confirm_delivery(db, event, revision, message_id):
     with db:
         mark_sent(db, event, revision, message_id)
     print("confirmed")
+
+
+def recover_brief(db, day, slot, card, report, ids):
+    """Record an older, complete briefing after checking both live receipts."""
+    if len(set(ids)) != 2 or not all(re.fullmatch(r"[0-9]{16,22}", value) for value in ids):
+        raise ValueError("two distinct Discord receipt IDs are required")
+    event = brief_event(day, slot)
+    body, _ = validated_brief(day, slot, card, report)
+    url = webhook()
+    metadata = discord(url)
+    hook = str(metadata.get("id") or "")
+    if not hook or str(metadata.get("channel_id")) != CHANNEL:
+        raise ValueError("webhook channel mismatch")
+    card_receipt, report_receipt = [discord(url + "/messages/" + value) for value in ids]
+    stamps = []
+    for receipt, expected_id in zip((card_receipt, report_receipt), ids):
+        if receipt_id(receipt) != expected_id or str(receipt.get("webhook_id")) != hook:
+            raise ValueError("receipt does not match webhook")
+        stamp = datetime.fromisoformat(receipt["timestamp"])
+        if stamp.tzinfo is None:
+            raise ValueError("receipt timestamp lacks offset")
+        stamps.append(stamp)
+    first = datetime.combine(day, datetime.min.time(), KST) + timedelta(minutes=450 if slot == "0730" else 780)
+    if not first <= stamps[0] < first + timedelta(minutes=30) or stamps[1] < stamps[0]:
+        raise ValueError("receipt does not match briefing slot")
+    verify_receipt(card_receipt, {"content": card_receipt.get("content"), "embeds": body["embeds"]})
+    filename = f"security-brief-{day.isoformat()}-{slot}.md"
+    verify_receipt(report_receipt, {"content": report_receipt.get("content"),
+                                    "filename": filename, "size": len(report)})
+    attachment = urlsplit(report_receipt["attachments"][0]["url"])
+    if (attachment.scheme != "https" or attachment.netloc not in {"cdn.discordapp.com", "media.discordapp.net"}
+            or not attachment.path.startswith("/attachments/")):
+        raise ValueError("untrusted attachment location")
+    with build_opener(NoRedirect()).open(attachment.geturl(), timeout=12) as response:
+        if response.read(len(report) + 1) != report:
+            raise ValueError("attachment content mismatch")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM deliveries WHERE event = ? OR message_id IN (?, ?)",
+                      (event, *ids)).fetchone():
+            raise ValueError("receipts already exist or need pending-stage reconciliation")
+        db.executemany("INSERT INTO deliveries VALUES (?, ?, 'sent', ?, ?)",
+                       [(event, step, stamp.astimezone(UTC).isoformat(), value)
+                        for step, stamp, value in zip(("card", "report"), stamps, ids)])
+    print("recovered")
 
 
 def read_deliveries(path, event=None, pending=False, revision=None):
@@ -379,6 +462,9 @@ def main(argv=None):
     timeline_command.add_argument("--scope", choices=["official", "legacy", "pending"], default="official")
     timeline_command.add_argument("--as-of", type=datetime.fromisoformat)
     actions.add_parser("brief-gate")
+    window = actions.add_parser("brief-window")
+    window.add_argument("date", type=date.fromisoformat)
+    window.add_argument("slot", choices=["0730", "1300"])
     post = actions.add_parser("post")
     post.add_argument("event")
     post.add_argument("revision")
@@ -397,12 +483,21 @@ def main(argv=None):
     confirm.add_argument("event")
     confirm.add_argument("revision")
     confirm.add_argument("message_id")
+    recovery = actions.add_parser("brief-recover")
+    recovery.add_argument("date", type=date.fromisoformat)
+    recovery.add_argument("slot", choices=["0730", "1300"])
+    recovery.add_argument("card", type=Path)
+    recovery.add_argument("report", type=Path)
+    recovery.add_argument("receipt_ids", nargs=2, metavar="MESSAGE_ID")
     args = parser.parse_args(argv)
     if args.action == "history":
         print(json.dumps(read_deliveries(args.state, args.event, args.pending)))
         return 0
     if args.action == "brief-gate":
         return brief_gate(args.state, datetime.now(KST))
+    if args.action == "brief-window":
+        print(json.dumps(briefing_window(args.state, args.date, args.slot)))
+        return 0
     if args.action == "post":
         if not KEY.fullmatch(args.event) or not KEY.fullmatch(args.revision):
             raise ValueError("invalid event or revision")
@@ -423,6 +518,8 @@ def main(argv=None):
         validated_brief(args.date, args.slot, card, report)
         print("valid briefing")
         return 0
+    if args.action == "brief" and args.date != briefing_today():
+        raise ValueError("a new briefing card must use today's KST date")
     if args.action == "timeline":
         if args.as_of is not None and args.as_of.tzinfo is None:
             raise ValueError("--as-of requires a timezone offset")
@@ -443,6 +540,10 @@ def main(argv=None):
             return send_brief(db, args.date, args.slot)
         if args.action == "confirm":
             confirm_delivery(db, args.event, args.revision, args.message_id)
+            return 0
+        if args.action == "brief-recover":
+            card = json.loads(args.card.read_text(encoding="utf-8-sig"))
+            recover_brief(db, args.date, args.slot, card, args.report.read_bytes(), args.receipt_ids)
             return 0
         return send(db, args.event, args.revision, body, entries=entries)
     finally:

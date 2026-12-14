@@ -14,6 +14,7 @@ from queue import Empty, Queue
 from threading import Thread
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 from xml.etree import ElementTree
@@ -283,6 +284,10 @@ def kisa_advisory_text(url, deadline=None):
             if not article.complete or not content:
                 raise ValueError("KISA advisory body missing")
             return content
+        except HTTPError as exc:
+            failures.append(f"HTTP {exc.code}")
+            if exc.code == 403:
+                break
         except (OSError, ValueError) as exc:
             failures.append(type(exc).__name__)
     print(f"kisa advisory {urlsplit(url).query.rsplit('&', 1)[-1]}: {'/'.join(failures)}", file=sys.stderr)
@@ -332,8 +337,6 @@ def parse_board(source, body, now, stats, deadline=None):
     if stats is not None:
         stats["partial"] = sum(value is None for value in advisories.values())
     for source_id, (url, title, published) in board.rows.items():
-        if url in advisories and advisories[url] is None and not CRITICAL_ADVISORY.search(title):
-            continue
         details = advisories.get(url) or ""
         if source == "kisa":
             selected = KISA_INCIDENT.search(title) or (
@@ -479,8 +482,9 @@ REVIEWABLE = """
 """
 
 
-def collect(db, batches, now):
+def collect(db, batches, now, telemetry=None):
     floor = (now - LOOKBACK).isoformat()
+    received = duplicates = 0
     with db:
         db.execute("BEGIN IMMEDIATE")
         for batch in batches:
@@ -495,10 +499,19 @@ def collect(db, batches, now):
                         "SELECT 1 FROM candidates WHERE identity = ?", (item["identity"],)
                     ).fetchone():
                         continue
-                db.execute(
+                received += 1
+                inserted = db.execute(
                     "INSERT OR IGNORE INTO candidates (id, identity, observed, content) VALUES (?, ?, ?, ?)",
                     (item["id"], item["identity"], item["observed"], json.dumps(item, ensure_ascii=False)),
-                )
+                ).rowcount
+                duplicates += 1 - inserted
+        if telemetry is not None:
+            db.execute("CREATE TABLE IF NOT EXISTS quality_scans "
+                       "(at TEXT PRIMARY KEY, received INTEGER, duplicates INTEGER, sources TEXT)")
+            sources = {source: not (stats.get("partial") or stats.get("error"))
+                       for source, stats in telemetry.items()}
+            db.execute("INSERT OR IGNORE INTO quality_scans VALUES (?, ?, ?, ?)",
+                       (now.isoformat(), received, duplicates, json.dumps(sources)))
         count = db.execute("SELECT count(*) " + REVIEWABLE, (now.isoformat(),)).fetchone()[0]
     return count
 
@@ -518,7 +531,7 @@ def claim_reviews(db, now):
     return {"claim": token if rows else None, "candidates": [json.loads(content) for _, content in rows]}
 
 
-def apply_review(db, candidate_ids, disposition, claim, now):
+def apply_review(db, candidate_ids, disposition, claim, now, reason=None):
     with db:
         db.execute("BEGIN IMMEDIATE")
         for candidate_id in set(candidate_ids):
@@ -535,6 +548,11 @@ def apply_review(db, candidate_ids, disposition, claim, now):
                 delay = RETRY_HOURS[min(review[0], len(RETRY_HOURS)) - 1]
                 db.execute("UPDATE review_attempts SET available_at = ?, claim_token = '' WHERE candidate_id = ?",
                            ((now + timedelta(hours=delay)).isoformat(), candidate_id))
+                if reason == "original_unverified":
+                    db.execute("CREATE TABLE IF NOT EXISTS quality_verification "
+                               "(candidate TEXT, claim TEXT, at TEXT, PRIMARY KEY(candidate, claim))")
+                    db.execute("INSERT OR IGNORE INTO quality_verification VALUES (?, ?, ?)",
+                               (candidate_id, claim, now.isoformat()))
             else:
                 db.execute("UPDATE candidates SET disposition = ? WHERE id = ? AND disposition IS NULL",
                            (disposition, candidate_id))
@@ -599,6 +617,7 @@ def main():
     defer = commands.add_parser("defer")
     defer.add_argument("ids", nargs="+")
     defer.add_argument("--claim", required=True)
+    defer.add_argument("--reason", choices=["original_unverified", "delivery_uncertain", "time_limit"])
     args = parser.parse_args()
     if args.command == "scan":
         now = datetime.now(UTC)
@@ -612,11 +631,13 @@ def main():
     db = connect(args.state)
     try:
         if args.command == "scan":
-            count = collect(db, batches, now)
+            count = collect(db, batches, now, telemetry)
             changes = source_health(db, telemetry, now)
             pending = db.execute("SELECT count(*) FROM candidates WHERE disposition IS NULL").fetchone()[0]
             failed = [source for source, batch in zip(FEEDS, batches) if batch is None]
-            print(json.dumps({"reviewable": count, "pending": pending, "failed_sources": failed, "health_changes": changes}),
+            partial = [source for source, stats in telemetry.items() if stats.get("partial")]
+            print(json.dumps({"reviewable": count, "pending": pending, "failed_sources": failed,
+                              "partial_sources": partial, "health_changes": changes}),
                   file=sys.stderr)
             if count:
                 return 0
@@ -638,7 +659,7 @@ def main():
             print(json.dumps(claim_reviews(db, datetime.now(UTC))))
         else:
             disposition = args.disposition if args.command == "ack" else "deferred"
-            apply_review(db, args.ids, disposition, args.claim, datetime.now(UTC))
+            apply_review(db, args.ids, disposition, args.claim, datetime.now(UTC), getattr(args, "reason", None))
         return 0
     finally:
         db.close()

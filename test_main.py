@@ -73,6 +73,8 @@ class MainTest(unittest.TestCase):
             state = Path(directory) / "deliveries.sqlite3"
             with patch.object(discord, "STATE", state), patch.object(
                 discord, "webhook", return_value="https://example.invalid",
+            ), patch.object(
+                discord, "briefing_today", return_value=discord.date.fromisoformat(args[1]),
             ), patch.object(discord, "discord", side_effect=card_reply) as transport, patch.object(
                 discord, "multipart_report", side_effect=report_reply,
             ) as upload, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):

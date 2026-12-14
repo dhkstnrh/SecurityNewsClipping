@@ -30,6 +30,12 @@ class CollectorTest(unittest.TestCase):
             with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
                 return collector.main(), output.getvalue()
 
+    def test_original_403_is_not_retried(self):
+        original = "https://example.org/advisories/item"
+        with patch.object(collector, "download", side_effect=HTTPError(original, 403, "", {}, None)) as get:
+            self.assertIsNone(collector.kisa_advisory_text(original))
+        get.assert_called_once_with(original)
+
     def scan(self, item):
         def fetch(source, now, details, telemetry, deadline):
             telemetry[source] = {"latest": {"utc": now.isoformat()}}

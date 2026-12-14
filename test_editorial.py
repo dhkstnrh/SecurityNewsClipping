@@ -1,4 +1,5 @@
 import io
+import json
 import sqlite3
 import unittest
 from contextlib import redirect_stdout
@@ -12,6 +13,7 @@ import schedule_health
 import urgent_collector as collector
 from urgent_collector import UTC
 import urgent_discord as discord
+from quality import save_week
 
 NOW = datetime(2026, 12, 11, 4, tzinfo=UTC)
 LINK = "[공식 조사 결과](https://example.org/disclosures/1)"
@@ -34,6 +36,64 @@ class EditorialTest(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 discord.briefing_payload({**CARD, "fields": [{"name": "사건", "value": value}]},
                                          b"full report", strict=True)
+
+    def test_friday_quality_boundary_and_idempotency(self):
+        day = date(2026, 12, 11)
+        self.db.execute("CREATE TABLE quality_scans (at TEXT, received INTEGER, duplicates INTEGER, sources TEXT)")
+        self.db.executemany("INSERT INTO quality_scans VALUES (?, ?, ?, ?)", [
+            ((NOW - timedelta(days=7)).isoformat(), 5, 2, json.dumps({"one": True, "two": False})),
+            (NOW.isoformat(), 9, 8, json.dumps({"one": True})),
+        ])
+        self.db.executemany("INSERT INTO deliveries VALUES (?, ?, 'sent', ?, ?)", [
+            (discord.brief_event(day, "1300"), step, NOW.isoformat(), str(number))
+            for number, step in enumerate(("card", "report"), 1)
+        ])
+        save_week(self.db, day, discord.KST, UTC)
+        self.db.execute("DELETE FROM quality_scans")
+        save_week(self.db, day, discord.KST, UTC)
+        report = json.loads(self.db.execute("SELECT measurements FROM weekly_quality").fetchone()[0])
+        self.assertEqual((report["collected"], report["duplicates"]), (5, 2))
+        self.assertEqual(report["scheduled_delivery"], {"planned": 14, "verified": 1})
+        self.assertEqual(report["source_attempts"]["two"], {"attempted": 1, "successful": 0})
+        self.assertIsNone(report["brief_selected"])
+
+    def test_structured_urgent_completion_requires_receipts(self):
+        slot = NOW.astimezone(discord.KST)
+        run = {"scheduledFor": int(slot.timestamp() * 1000), "trigger": "scheduled", "status": "completed"}
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "blank.sqlite3"
+            for output, expected in (
+                ("URGENT_RESULT deferred", "deferred"),
+                ("URGENT_RESULT sent", "completion_unverified"),
+                ("URGENT_RESULT sent_deferred\nDISCORD_RECEIPT incident v1", "ledger_missing"),
+                ("URGENT_RESULT partial_failure", "partial_failure"),
+            ):
+                with self.subTest(output=output):
+                    run["outputSnapshot"] = {"content": output}
+                    self.assertEqual(schedule_health.slot_state([run], slot, urgent_state=path), expected)
+
+    def test_historical_receipts_are_get_only_and_require_matching_bytes(self):
+        day = date(2026, 12, 10)
+        ids = [str(123456789012345 * 1000 + number) for number in (678, 679)]
+        report = b"# Verified original"
+        payload, _ = discord.validated_brief(day, "0730", CARD, report)
+        common = {"channel_id": discord.CHANNEL, "webhook_id": "mock-hook",
+                  "timestamp": "2026-12-10T07:31:00+09:00", "content": ""}
+        messages = [{"id": "mock-hook", "channel_id": discord.CHANNEL},
+                    {**common, "id": ids[0], "embeds": payload["embeds"]},
+                    {**common, "id": ids[1], "attachments": [
+                        {"filename": "security-brief-2026-12-10-0730.md", "size": len(report),
+                         "url": "https://cdn.discordapp.com/attachments/mock/report.md"}]}]
+        with patch.object(discord, "webhook", return_value="https://example.org/mock"), patch.object(
+            discord, "discord", side_effect=messages * 2,
+        ) as transport, patch.object(discord, "build_opener") as opener:
+            opener.return_value.open.side_effect = [io.BytesIO(b"altered"), io.BytesIO(report)]
+            with self.assertRaisesRegex(ValueError, "attachment content"):
+                discord.recover_brief(self.db, day, "0730", CARD, report, ids)
+            self.assertEqual(self.db.execute("SELECT count(*) FROM deliveries").fetchone()[0], 0)
+            discord.recover_brief(self.db, day, "0730", CARD, report, ids)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM deliveries").fetchone()[0], 2)
+        self.assertTrue(all(len(call.args) == 1 for call in transport.call_args_list))
 
     def test_real_delivery_path_dedup_correction_and_digest(self):
         calls = []
