@@ -1,0 +1,99 @@
+import json
+import sqlite3
+import unittest
+from contextlib import closing
+from copy import deepcopy
+from datetime import date
+from pathlib import Path
+
+import urgent_discord as discord
+from src.editorial import EventConflict, manifest, reserve, verify_status
+from src.mobile import LEVELS, priority
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+class MobileTests(unittest.TestCase):
+    def setUp(self):
+        self.card = json.loads((EXAMPLES / "card.json").read_text(encoding="utf-8"))
+        self.report = (EXAMPLES / "report.md").read_bytes()
+        self.item = self.card["events"][0]
+        self.field = self.card["fields"][0]
+
+    def embed(self):
+        return discord.briefing_payload(self.card, self.report, strict=True)["embeds"][0]
+
+    def test_mixed_priorities_use_highest_displayed_and_keep_order(self):
+        self.assertEqual(priority(self.item), 1)
+        second = deepcopy(self.item)
+        second.update(event="fixture-two", category="OT", region="해외", status="update",
+                      canonical_title="Fixture two", aliases=[])
+        second["importance"]["damage"]["level"] = "high"
+        self.assertEqual(priority(second), 2)
+        second["immediate_action"] = "즉시 권한 회수 " + second["changes"][0]["source"]
+        self.card["events"].append(second)
+        self.card["fields"].append(dict(self.field, event=second["event"], name="설비 점검"))
+        self.card["description"] = "07:30~13:00 KST · 국내 1건 · 해외 1건\n📌 핵심 2건"
+        embed = self.embed()
+        self.assertEqual(embed["color"], LEVELS[3][1])
+        self.assertIn("🟡 Medium · 🆕 신규", embed["fields"][0]["name"])
+        self.assertIn("🔴 Critical 즉시대응 · 🔄 업데이트", embed["fields"][1]["name"])
+        self.assertIn("🌐 해외 · 🏭 OT", embed["fields"][1]["name"])
+        self.assertFalse(any(field["inline"] for field in embed["fields"]))
+
+    def test_unknown_and_unsubstantiated_immediate_action(self):
+        for row in self.item["importance"].values():
+            row["level"] = "unknown"
+        self.assertEqual(self.embed()["color"], LEVELS[0][1])
+        self.item["immediate_action"] = self.item["changes"][0]["source"]
+        with self.assertRaises(ValueError):
+            self.embed()
+
+    def test_history_new_update_and_completed_action(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute(discord.DELIVERY_SCHEMA)
+            change = self.item["changes"][0]
+            change.update(field="remediation", before=None, after="진행 중")
+            entries = manifest(self.card)
+            reserve(db, "daily:fixture", "card", entries)
+            db.execute("INSERT INTO deliveries VALUES ('daily:fixture','card','sent','2026-12-10',NULL)")
+            with self.assertRaises(EventConflict):
+                verify_status(db, entries)
+            self.item.update(revision="fixed", status="resolved", changes=[change])
+            change.update(before="미확인", after="조치 완료")
+            with self.assertRaises(EventConflict):
+                verify_status(db, manifest(self.card))
+            change["before"] = "진행 중"
+            self.assertIn("✅ 조치 완료", self.embed()["fields"][0]["name"])
+            reserve(db, "daily:next", "card", manifest(self.card))
+
+    def test_update_requires_a_previous_delivery(self):
+        self.item["status"] = "update"
+        with closing(sqlite3.connect(":memory:")) as db:
+            with self.assertRaises(EventConflict):
+                verify_status(db, manifest(self.card))
+
+    def test_invalid_long_card_and_links(self):
+        for value in ["• 한 문장입니다.\n• [예시 확인](https://example.org/a)",
+                      "• 설명입니다.\n• 설명입니다.\n• [예시 확인](https://example.org/)",
+                      "• " + "길" * 720 + ".\n• 확인합니다.\n• [공식 발표](https://example.org/a)"]:
+            self.field["value"] = value
+            with self.assertRaises(ValueError):
+                self.embed()
+
+    def test_footer_counts_and_friday_weekly(self):
+        friday = date(2026, 12, 11)
+        discord.validated_brief(friday, "1300", self.card, self.report)
+        text = self.report.decode()
+        discord.validated_brief(friday, "1300", self.card, text.replace("\n", "\r\n").encode())
+        for key in ["신선도", "지난 7일 종합", "🇰🇷 국내 (1건)", "📊 피해", "🟡 Medium", "🔗 원문"]:
+            with self.assertRaises(ValueError, msg=key):
+                discord.validated_brief(friday, "1300", self.card, text.replace(key, "").encode())
+
+    def test_monday_digest_not_counted_as_new(self):
+        digest = dict(self.item, event="recap", mode="digest", aliases=[], canonical_title="Recap")
+        self.card["events"].append(digest)
+        monday = date(2026, 12, 14)
+        discord.validated_brief(monday, "0730", self.card, self.report)
+        with self.assertRaises(ValueError):
+            discord.validated_brief(monday, "1300", self.card, self.report)

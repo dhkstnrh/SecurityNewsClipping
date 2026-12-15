@@ -11,7 +11,7 @@ KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,159}")
 LINK = re.compile(r"\[([^\]\n]{3,90})\]\((https://[^\s()]+)\)")
 WEEKLY = "## 지난 7일 종합"
 WEEK_SECTIONS = ("주요 사건", "주요 CVE", "연구·정책", "추세", "추적 과제")
-REGION = re.compile(r"## (국내|해외)(?: \(\d+건\))?")
+REGION = re.compile(r"## (?:🇰🇷 |🌐 )?(국내|해외)(?: \(\d+건\))?")
 ISSUE = re.compile(r"#### (\d+)\. (.+)")
 DIMENSIONS = {"exploitation": 4, "domestic_impact": 3, "damage": 3, "research": 2}
 MILESTONES = {"first_report", "cause", "impact", "patch", "investigation", "exploitation", "other"}
@@ -127,6 +127,10 @@ def manifest(card, *, official=False):
             raise ValueError("invalid canonical title")
         normalized = "".join(ch for ch in unicodedata.normalize("NFKC", title).casefold() if ch.isalnum())
         metadata = assessment(item)
+        if card.get("layout") == "mobile" and mode != "digest":
+            metadata["publication_status"] = item["status"]
+            if item.get("immediate_action"):
+                metadata["immediate_action"] = item["immediate_action"]
         if "changes" in metadata:
             vulnerabilities = {key for key in keys if VULNERABILITY_ID.fullmatch(key)}
             if vulnerabilities and (
@@ -152,7 +156,27 @@ ACTIVE_ALIAS = """SELECT a.event FROM editorial_event_aliases a JOIN deliveries 
     WHERE a.alias = ? AND d.status IN ('sent', 'pending')"""
 
 
+def verify_status(db, entries):
+    for event, _, mode, _, _, _, metadata in entries:
+        status = metadata.get("publication_status")
+        if not status:
+            continue
+        rows = timeline(db, datetime.now(timezone.utc), scope="event", event=event)
+        if any(row["status"] == "pending" for row in rows):
+            raise EventConflict("pending event requires reconciliation")
+        if bool(rows) != (status != "new") or (mode == "correction" and not rows):
+            raise EventConflict("publication status conflicts with history")
+        if status == "resolved":
+            changes = [change for row in sorted(rows, key=lambda row: row["at"])
+                       for change in row.get("changes", []) if change["field"] == "remediation"]
+            if not changes or not any(change["field"] == "remediation"
+                                      and change["before"] == changes[-1]["after"]
+                                      for change in metadata["changes"]):
+                raise EventConflict("unverified remediation history")
+
+
 def reserve(db, delivery, step, entries):
+    verify_status(db, entries)
     db.execute("""CREATE TABLE IF NOT EXISTS editorial_events (
         delivery TEXT, step TEXT, event TEXT, revision TEXT, mode TEXT, summary TEXT,
         PRIMARY KEY(delivery, step, event))""")

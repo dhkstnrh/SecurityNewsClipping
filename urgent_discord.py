@@ -23,6 +23,8 @@ from src.editorial import (
     weekly_required,
 )
 from src.quality import save_week
+from src.editorial import verify_status
+from src.mobile import badge, render, validate_mobile_report
 
 
 MAX_CARD_BYTES = 256 * 1024
@@ -265,6 +267,11 @@ def briefing_today():
 
 
 def briefing_payload(card, report, *, strict=False):
+    if "layout" in card and card["layout"] != "mobile":
+        raise ValueError("unknown layout")
+    color = None
+    if card.get("layout") == "mobile":
+        card, color = render(card)
     fields = card.get("fields", [])
     if not isinstance(fields, list) or len(fields) > 3:
         raise ValueError("invalid briefing fields")
@@ -283,6 +290,8 @@ def briefing_payload(card, report, *, strict=False):
                     or not direct_link(lines[-1])):
                 raise ValueError("invalid mobile card field")
     embed = body["embeds"][0]
+    if color is not None:
+        embed["color"] = color
     if len(embed["title"]) + len(embed["description"]) + sum(
         len(field["name"]) + len(field["value"]) for field in fields
     ) > 5800:
@@ -314,6 +323,8 @@ def validated_brief(day, slot, card, report, *, strict=True, historical=False):
         report_text = report.decode("utf-8-sig")
         if not historical:
             validate_report_layout(report_text, has_updates=bool(updates))
+            if card.get("layout") == "mobile":
+                validate_mobile_report(card, report_text)
         if weekly_required(day, slot):
             validate_weekly(report_text)
     return body, entries
@@ -529,6 +540,13 @@ def check_claim(db, token, ids, now):
         raise ValueError("alert claim expired or candidate unavailable")
 
 
+def preview_status(path, entries):
+    if any(entry[6].get("publication_status") for entry in entries):
+        uri = path.resolve().as_uri() + "?mode=ro" if path.exists() else ":memory:"
+        with closing(sqlite3.connect(uri, uri=True)) as reader:
+            verify_status(reader, entries)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--state", type=Path, default=STATE)
@@ -597,7 +615,13 @@ def main(argv=None):
         print(json.dumps(read_deliveries(args.state, args.event, args.pending)))
         return 0
     if args.action == "rank":
-        print(json.dumps(ranked(card)))
+        ranking = ranked(card)
+        if card.get("layout") == "mobile":
+            labels = {item["event"].lower(): badge(item) for item in card["events"]
+                      if item.get("mode") != "digest"}
+            for row in ranking:
+                row["label"] = labels[row["event"]]
+        print(json.dumps(ranking))
         return 0
     if args.action == "brief-gate":
         return brief_gate(args.state, datetime.now(KST))
@@ -615,10 +639,12 @@ def main(argv=None):
         body = briefing_payload(card, b"urgent", strict=True)
         body["embeds"][0].pop("footer")
         if args.dry_run:
+            preview_status(args.state, entries)
             print("valid card" + (" " + digest if digest else ""))
             return 0
     if args.action == "brief" and args.dry_run:
-        validated_brief(args.date, args.slot, card, report)
+        _, entries = validated_brief(args.date, args.slot, card, report)
+        preview_status(args.state, entries)
         print("valid briefing" + (" " + digest if digest else ""))
         return 0
     if args.action == "brief-recover" and args.dry_run:

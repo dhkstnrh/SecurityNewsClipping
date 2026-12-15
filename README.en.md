@@ -6,6 +6,8 @@ Collect public security advisories and news and preview candidates for review. C
 - Track candidates, source health, review status, and delivery history in SQLite.
 - Publish a mobile card and Markdown report, including a seven-day roundup on Friday afternoons.
 
+Mobile cards show the region, category, evidence-based priority and publication status. The highest visible priority sets the embed color. Daily cards show up to three issues and urgent alerts show one. The report opens with the KST window, regional counts and highlights, then closes with feed coverage. [Format and scoring (Korean)](docs/EDITORIAL-GUIDE.md)
+
 ## Fictional output preview
 
 ```text

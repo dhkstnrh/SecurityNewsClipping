@@ -1,9 +1,9 @@
 {
   "title": "일간 보안 브리핑 · 2026-12-11 오후 13:00 (KST)",
-  "description": "예시 · 전체 1건 · 국내 1건 · 해외 0건 · 오늘 먼저 볼 1건",
+  "description": "07:30~13:00 KST · 국내 1건 · 해외 0건\n📌 핵심 1건 · 가상 예시",
   "fields": [
     {
-      "name": "1. [국내] 예시 기관 고객정보 노출",
+      "name": "예시 기관 고객정보 노출",
       "value": "• 예시 기관이 고객 **320명**의 배송지와 연락처가 노출됐다고 확인했다.\n• 배송사 사칭 문자로 추가 정보를 요청할 수 있어 문자 링크 대신 공식 앱에서 배송 상태를 확인한다.\n• 기관은 공개 권한을 회수했고 실제 외부 열람 여부를 조사 중이다.\n• [예시 기관의 조사 결과](https://example.org/security/incident-update)",
       "event": "example-organization-incident"
     }
@@ -52,7 +52,11 @@
           "after": "외부 공개 권한 설정 오류",
           "source": "[예시 기관의 조사 결과](https://example.org/security/incident-update)"
         }
-      ]
+      ],
+      "region": "국내",
+      "category": "사고",
+      "status": "new"
     }
-  ]
+  ],
+  "layout": "mobile"
 }
