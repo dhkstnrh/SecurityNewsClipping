@@ -18,8 +18,6 @@
 & .\.venv\Scripts\python.exe -B urgent_collector.py --state isolated.sqlite3 pending
 & .\.venv\Scripts\python.exe -B schedule_health.py --probe
 & .\.venv\Scripts\python.exe -B schedule_health.py --recorded
-& .\.venv\Scripts\python.exe -B schedule_health.py --sessions
-& .\.venv\Scripts\python.exe -B schedule_health.py --weekly
 & .\.venv\Scripts\python.exe -B urgent_discord.py history
 & .\.venv\Scripts\python.exe -B urgent_discord.py history --pending
 & .\.venv\Scripts\python.exe -B urgent_discord.py timeline
@@ -27,7 +25,7 @@
 & .\.venv\Scripts\python.exe -B urgent_discord.py timeline --scope pending
 & .\.venv\Scripts\python.exe -B urgent_discord.py brief 2026-12-11 1300 examples/card.json examples/report.md --dry-run
 & .\.venv\Scripts\python.exe -B package_release.py release.zip
-& .\.venv\Scripts\python.exe -B package_release.py release.zip --check --compare-sources
+& .\.venv\Scripts\python.exe -B package_release.py release.zip --check
 ```
 
 **Linux**
@@ -40,8 +38,6 @@
 ./.venv/bin/python -B urgent_collector.py --state isolated.sqlite3 pending
 ./.venv/bin/python -B schedule_health.py --probe
 ./.venv/bin/python -B schedule_health.py --recorded
-./.venv/bin/python -B schedule_health.py --sessions
-./.venv/bin/python -B schedule_health.py --weekly
 ./.venv/bin/python -B urgent_discord.py history
 ./.venv/bin/python -B urgent_discord.py history --pending
 ./.venv/bin/python -B urgent_discord.py timeline
@@ -49,7 +45,7 @@
 ./.venv/bin/python -B urgent_discord.py timeline --scope pending
 ./.venv/bin/python -B urgent_discord.py brief 2026-12-11 1300 examples/card.json examples/report.md --dry-run
 ./.venv/bin/python -B package_release.py release.zip
-./.venv/bin/python -B package_release.py release.zip --check --compare-sources
+./.venv/bin/python -B package_release.py release.zip --check
 ```
 
 처음 보는 피드 사례의 기본 수집 범위는 36시간이다. KISA 권고는 목록에 표시된 최근 7일의 상세를 다시 확인한다. 상세 원문이 HTTP 403이면 그 회차에서 즉시 재요청을 중단한다. 공식 목록에서 같은 사건 식별자와 날짜·시각이 있는 별도 공지, 감독기관 발표 또는 벤더 공지를 찾고 독립 원보도 본문과 대조한다. 공식 근거가 불충분하면 보류한다. 일시적 오류만 제한적으로 한 번 더 요청하고 실패가 남으면 partial로 기록한다. GHSA 후보 지문에는 영향 패키지와 버전 범위, 최초 수정 버전, 공식 철회 및 등급 정보를 포함한다. 수집 단계 마감은 30초, 응답 상한은 8 MiB다. CERT-EU의 소켓 대기는 최대 14초다. 수집 상태는 마지막 완전 성공, 최신 발행 시각과 연속 실패를 보관한다. 실패 또는 부분 실패가 6회 연속이면 장기 장애로 기록한다. 자료 발행이 뜸한 정상 출처는 quiet로 표시한다.

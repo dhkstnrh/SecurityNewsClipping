@@ -14,7 +14,10 @@ from uuid import uuid4
 
 from urgent_collector import UTC, KST, STATE, connect
 
-from editorial import EventConflict, direct_link, manifest, reserve, timeline, validate_weekly, weekly_required
+from editorial import (
+    EventConflict, direct_link, manifest, ranked, reserve, timeline, validate_report_layout, validate_weekly,
+    weekly_required,
+)
 from quality import save_week
 
 
@@ -143,7 +146,7 @@ def send(db, event, revision, body, *, post=None, entries=(), snapshot=None):
                       (event, revision)).fetchone():
             print("delivery already recorded")
             return 2
-        if entries:
+        if entries or snapshot is not None:
             reserve(db, event, revision, entries)
         if snapshot is not None:
             db.execute("INSERT INTO briefing_payloads VALUES (?, ?, ?) "
@@ -241,7 +244,7 @@ def briefing_payload(card, report, *, strict=False):
     return body
 
 
-def validated_brief(day, slot, card, report, *, strict=True):
+def validated_brief(day, slot, card, report, *, strict=True, historical=False):
     body = briefing_payload(card, report, strict=strict)
     entries = manifest(card, official=strict)
     if any(entry[2] == "digest" for entry in entries) and not (
@@ -253,8 +256,11 @@ def validated_brief(day, slot, card, report, *, strict=True):
         fields = [field.get("event", "").lower() for field in card.get("fields", [])]
         if len(fields) != len(set(fields)) or not set(fields) <= updates:
             raise ValueError("card fields must name unique non-digest events")
+        report_text = report.decode("utf-8-sig")
+        if not historical:
+            validate_report_layout(report_text, has_updates=bool(updates))
         if weekly_required(day, slot):
-            validate_weekly(report.decode("utf-8"))
+            validate_weekly(report_text)
     return body, entries
 
 
@@ -308,7 +314,7 @@ def mark_sent(db, event, revision, message_id):
             save_week(db, day, KST, UTC)
 
 
-def briefing_window(path, day, slot):
+def briefing_window(path, day, slot, *, include_basis=False):
     cutoff = datetime.combine(day, datetime.min.time(), KST) + timedelta(
         minutes=450 if slot == "0730" else 780)
     previous = []
@@ -321,14 +327,21 @@ def briefing_window(path, day, slot):
                     "GROUP BY event HAVING count(*) = 2 ORDER BY event DESC LIMIT 1",
                     (brief_event(day, slot),)).fetchall()
     start = None
+    basis = "24h_fallback"
     if previous:
         _, raw_day, previous_slot = previous[0][0].split(":")
         start = datetime.fromisoformat(raw_day).replace(
             hour=int(previous_slot[:2]), minute=int(previous_slot[2:]), tzinfo=KST)
+        basis = "ledger"
     if slot == "0730" and day.weekday() == 0:
         weekend = (cutoff - timedelta(days=3)).replace(hour=13, minute=0)
-        start = min(start, weekend) if start else weekend
-    return {"start": start.isoformat() if start else None, "cutoff": cutoff.isoformat()}
+        if start is None or weekend < start:
+            start = weekend
+            basis = "monday_weekend_floor"
+    result = {"start": start.isoformat() if start else None, "cutoff": cutoff.isoformat()}
+    if include_basis:
+        result["window_basis"] = basis
+    return result
 
 
 def confirm_delivery(db, event, revision, message_id):
@@ -361,7 +374,7 @@ def recover_brief(db, day, slot, card, report, ids):
     if len(set(ids)) != 2 or not all(re.fullmatch(r"[0-9]{16,22}", value) for value in ids):
         raise ValueError("two distinct Discord receipt IDs are required")
     event = brief_event(day, slot)
-    body, _ = validated_brief(day, slot, card, report)
+    body, _ = validated_brief(day, slot, card, report, historical=True)
     url = webhook()
     metadata = discord(url)
     hook = str(metadata.get("id") or "")
@@ -460,8 +473,11 @@ def main(argv=None):
     history.add_argument("--event")
     history.add_argument("--pending", action="store_true")
     timeline_command = actions.add_parser("timeline")
-    timeline_command.add_argument("--scope", choices=["official", "legacy", "pending"], default="official")
+    timeline_command.add_argument("--scope", choices=["official", "legacy", "pending", "event"], default="official")
+    timeline_command.add_argument("--event")
     timeline_command.add_argument("--as-of", type=datetime.fromisoformat)
+    rank_command = actions.add_parser("rank")
+    rank_command.add_argument("card", type=Path)
     actions.add_parser("brief-gate")
     window = actions.add_parser("brief-window")
     window.add_argument("date", type=date.fromisoformat)
@@ -494,6 +510,9 @@ def main(argv=None):
     if args.action == "history":
         print(json.dumps(read_deliveries(args.state, args.event, args.pending)))
         return 0
+    if args.action == "rank":
+        print(json.dumps(ranked(json.loads(args.card.read_text(encoding="utf-8-sig")))))
+        return 0
     if args.action == "brief-gate":
         return brief_gate(args.state, datetime.now(KST))
     if args.action == "brief-window":
@@ -522,13 +541,15 @@ def main(argv=None):
     if args.action == "brief" and args.date != briefing_today():
         raise ValueError("a new briefing card must use today's KST date")
     if args.action == "timeline":
+        if args.scope == "event" and not args.event:
+            parser.error("timeline --scope event requires --event")
         if args.as_of is not None and args.as_of.tzinfo is None:
             raise ValueError("--as-of requires a timezone offset")
         rows = []
         if args.state.exists():
             from contextlib import closing
             with closing(sqlite3.connect(args.state.resolve().as_uri() + "?mode=ro", uri=True)) as reader:
-                rows = timeline(reader, args.as_of or datetime.now(UTC), scope=args.scope)
+                rows = timeline(reader, args.as_of or datetime.now(UTC), scope=args.scope, event=args.event)
         print(json.dumps(rows))
         return 0
     db = connect(args.state)

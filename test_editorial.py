@@ -76,7 +76,7 @@ class EditorialTest(unittest.TestCase):
         day = date(2026, 12, 10)
         ids = [str(123456789012345 * 1000 + number) for number in (678, 679)]
         report = b"# Verified original"
-        payload, _ = discord.validated_brief(day, "0730", CARD, report)
+        payload, _ = discord.validated_brief(day, "0730", CARD, report, historical=True)
         common = {"channel_id": discord.CHANNEL, "webhook_id": "mock-hook",
                   "timestamp": "2026-12-10T08:50:00+09:00", "content": ""}
         messages = [{"id": "mock-hook", "channel_id": discord.CHANNEL},
@@ -158,6 +158,28 @@ class EditorialTest(unittest.TestCase):
             discord.validated_brief(monday - timedelta(days=1), "0730", {**card, "fields": []}, b"report")
         discord.validated_brief(monday, "0730", {**card, "fields": []}, b"report")
 
+    def test_new_report_layout_accepts_two_issues_and_rejects_editorial_regressions(self):
+        report = (
+            "# 정기판\n\n- **요약** 피해 범위를 확인했다.\n\n"
+            "## 국내 (1건)\n\n### 사건 & 사고 (1건)\n\n"
+            "#### 1. 기관 조사 발표\n> 2026-12-11 KST\n\n" + LINK + "\n\n---\n\n"
+            "## 해외 (1건)\n\n### 업계 동향 & 트렌드 (1건)\n\n"
+            "#### 2. 연구 결과\n> 2026-12-11 KST\n\n" + LINK + "\n"
+        )
+        day = date(2026, 12, 11)
+        discord.validated_brief(day, "0730", CARD, report.encode())
+        for invalid in (
+            report.replace("- **요약** 피해 범위를 확인했다.", "1. 기관 조사 발표"),
+            report.replace("#### 2.", "#### 1."),
+            report.replace("### 사건 & 사고 (1건)", "### 사건 & 사고"),
+            report.replace("> 2026-12-11 KST", "> 공개일 미정"),
+            report.replace("\n---\n", "\n"),
+            report.replace(LINK, "근거 없음", 1),
+            "# 이슈 본문 없음",
+        ):
+            with self.subTest(report=invalid), self.assertRaises(ValueError):
+                discord.validated_brief(day, "0730", CARD, invalid.encode())
+
     def test_canonical_alias_and_legacy_scope(self):
         original = {**EVENT, "aliases": ["alias-one"], "canonical_title": "Known Incident"}
         editorial.reserve(self.db, "original", "v1", editorial.manifest({"events": [original]}))
@@ -228,7 +250,11 @@ class HealthTest(unittest.TestCase):
             base = Path(path)
             card, report, state = (base / name for name in ("card.json", "report.md", "state.sqlite3"))
             card.write_text(json.dumps(CARD), encoding="utf8")
-            report.write_text("# Example", encoding="utf8")
+            report.write_text(
+                "# Example\n\n## 국내\n\n### 사건 & 사고 (1건)\n\n"
+                "#### 1. 예시 사건\n> 2026-12-10 KST\n\n" + LINK + "\n",
+                encoding="utf8",
+            )
             with patch("sys.argv", ["brief", "--state", str(state), "brief", "2026-12-10", "1300",
                                     str(card), str(report), "--dry-run"]):
                 with redirect_stdout(io.StringIO()):

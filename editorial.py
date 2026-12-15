@@ -1,6 +1,7 @@
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlsplit
 import hashlib
+import json
 import re
 import unicodedata
 
@@ -8,6 +9,11 @@ KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,159}")
 LINK = re.compile(r"\[([^\]\n]{3,90})\]\((https://[^\s()]+)\)")
 WEEKLY = "## 지난 7일 종합"
 WEEK_SECTIONS = ("주요 사건", "주요 CVE", "연구·정책", "추세", "추적 과제")
+REGION = re.compile(r"## (국내|해외)(?: \(\d+건\))?")
+ISSUE = re.compile(r"#### (\d+)\. (.+)")
+DIMENSIONS = {"exploitation": 4, "domestic_impact": 3, "damage": 3, "research": 2}
+MILESTONES = {"first_report", "cause", "impact", "patch", "investigation", "exploitation", "other"}
+VULNERABILITY_ID = re.compile(r"(?:cve-\d{4}-\d{4,}|ghsa-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4})")
 
 
 def direct_link(text):
@@ -18,6 +24,64 @@ def direct_link(text):
         }:
             return True
     return False
+
+
+def assessment(item):
+    """Validate optional evidence and normalize the published event changes."""
+    evidence = item.get("importance")
+    changes = item.get("changes")
+    result = {}
+    if evidence is not None:
+        if not isinstance(evidence, dict) or set(evidence) != set(DIMENSIONS):
+            raise ValueError("importance requires all four dimensions")
+        points = 0
+        unknown = []
+        for name, weight in DIMENSIONS.items():
+            row = evidence[name]
+            if not isinstance(row, dict) or row.get("level") not in ("unknown", "none", "limited", "high"):
+                raise ValueError("invalid importance level")
+            reason = row.get("reason")
+            if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 400:
+                raise ValueError("importance requires an evidence explanation")
+            level = row["level"]
+            if level == "unknown":
+                unknown.append(name)
+            else:
+                if not direct_link(reason):
+                    raise ValueError("assessed importance requires a direct source")
+                points += weight * {"none": 0, "limited": 1, "high": 2}[level]
+        result["importance"] = evidence
+        result["points"] = points
+        result["unknown"] = unknown
+    if changes is not None:
+        if not isinstance(changes, list) or not 1 <= len(changes) <= 20:
+            raise ValueError("changes requires one to twenty milestones")
+        seen = set()
+        for row in changes:
+            if not isinstance(row, dict) or not isinstance(row.get("kind"), str) or row["kind"] not in MILESTONES:
+                raise ValueError("invalid milestone")
+            field, before, after, source = (row.get(key) for key in ("field", "before", "after", "source"))
+            if (not isinstance(field, str) or not KEY.fullmatch(field)
+                    or not isinstance(after, str) or not 1 <= len(after.strip()) <= 200
+                    or (before is not None and (not isinstance(before, str) or not 1 <= len(before.strip()) <= 200))
+                    or not isinstance(source, str) or len(source) > 350 or not direct_link(source)):
+                raise ValueError("invalid milestone value or source")
+            key = field.casefold()
+            if key in seen or (before is not None and fact_value(before) == fact_value(after)):
+                raise ValueError("milestone requires a distinct material change")
+            seen.add(key)
+        result["changes"] = changes
+    return result
+
+
+def fact_value(value):
+    return " ".join(unicodedata.normalize("NFKC", value).casefold().split()) if value is not None else None
+
+
+def ranked(card):
+    rows = [{"event": entry[0], "revision": entry[1], **entry[6]}
+            for entry in manifest(card) if entry[2] != "digest"]
+    return sorted(rows, key=lambda row: (-row.get("points", -1), row["event"]))
 
 
 def manifest(card, *, official=False):
@@ -52,17 +116,30 @@ def manifest(card, *, official=False):
         if not isinstance(title, str) or len(title) > 256:
             raise ValueError("invalid canonical title")
         normalized = "".join(ch for ch in unicodedata.normalize("NFKC", title).casefold() if ch.isalnum())
-        if normalized:
+        metadata = assessment(item)
+        if "changes" in metadata:
+            vulnerabilities = {key for key in keys if VULNERABILITY_ID.fullmatch(key)}
+            if vulnerabilities and (
+                event.lower() not in vulnerabilities
+                or sum(key.startswith("cve-") for key in vulnerabilities) > 1
+            ):
+                raise ValueError("distinct vulnerabilities and incidents require separate event keys")
+        if normalized and "changes" not in metadata:
             keys.add("title:" + hashlib.sha256(normalized.encode()).hexdigest())
         if (seen - {event.lower()}) & keys:
             raise ValueError("duplicate event alias in manifest")
         seen.update(keys)
-        validated.append((event.lower(), revision.lower(), mode, summary, stamp, sorted(keys)))
+        validated.append((event.lower(), revision.lower(), mode, summary, stamp, sorted(keys), metadata))
     return validated
 
 
 class EventConflict(ValueError):
     pass
+
+
+ACTIVE_ALIAS = """SELECT a.event FROM editorial_event_aliases a JOIN deliveries d
+    ON (a.delivery, a.step) = (d.event, d.revision)
+    WHERE a.alias = ? AND d.status IN ('sent', 'pending')"""
 
 
 def reserve(db, delivery, step, entries):
@@ -75,17 +152,28 @@ def reserve(db, delivery, step, entries):
     db.execute("""CREATE TABLE IF NOT EXISTS editorial_aliases (
         alias TEXT PRIMARY KEY, event TEXT NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS editorial_event ON editorial_events(event, revision)")
-    for event, revision, mode, summary, stamp, aliases in entries:
+    db.execute("""CREATE TABLE IF NOT EXISTS editorial_assessments (
+        delivery TEXT, step TEXT, event TEXT, data TEXT NOT NULL,
+        PRIMARY KEY(delivery, step, event))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS editorial_event_aliases (
+        alias TEXT, delivery TEXT, step TEXT, event TEXT NOT NULL,
+        PRIMARY KEY(alias, delivery, step, event))""")
+    # A definite rejection may be retried with a different set of events.
+    for table in ("editorial_events", "editorial_dates", "editorial_assessments", "editorial_event_aliases"):
+        db.execute(f"DELETE FROM {table} WHERE delivery = ? AND step = ?", (delivery, step))
+    for event, revision, mode, summary, stamp, aliases, metadata in entries:
         known = {row[0] for alias in aliases for row in db.execute(
-            "SELECT event FROM editorial_aliases WHERE alias = ? UNION SELECT event FROM editorial_events "
-            "WHERE event = ? UNION SELECT lower(event) FROM deliveries WHERE event = ? LIMIT 3",
+            "SELECT event FROM editorial_aliases WHERE alias = ? UNION " + ACTIVE_ALIAS +
+            " UNION SELECT lower(event) FROM deliveries WHERE lower(event) = ?",
             (alias, alias, alias))}
         if len(known) > 1 or (known and event not in known):
             raise EventConflict("reuse canonical event key: " + ", ".join(sorted(known)))
         # A known rejection removes its delivery reservation, leaving its data inert.
         pending = db.execute("""SELECT 1 FROM editorial_events e JOIN deliveries d
             ON (e.delivery, e.step) = (d.event, d.revision)
-            WHERE e.event = ? AND d.status = 'pending'""", (event,)).fetchone()
+            WHERE e.event = ? AND d.status = 'pending'
+            UNION ALL SELECT 1 FROM deliveries WHERE lower(event) = ? AND status = 'pending'""",
+                             (event, event)).fetchone()
         if pending:
             raise EventConflict("event delivery requires reconciliation")
         if mode != "digest":
@@ -96,14 +184,37 @@ def reserve(db, delivery, step, entries):
                                    (event, revision, event, revision)).fetchone()
             if duplicate:
                 raise EventConflict("event revision already published")
+            changes = metadata.get("changes", [])
+            if changes:
+                previous = {}
+                for (data,) in db.execute("""SELECT a.data FROM editorial_assessments a
+                    JOIN deliveries d ON (a.delivery, a.step) = (d.event, d.revision)
+                    JOIN editorial_events e ON (a.delivery, a.step, a.event) = (e.delivery, e.step, e.event)
+                    WHERE a.event = ? AND d.status = 'sent' AND e.mode <> 'digest'
+                    ORDER BY d.at, d.event, d.revision""", (event,)):
+                    for change in json.loads(data).get("changes", []):
+                        previous[change["field"].casefold()] = fact_value(change["after"])
+                for change in changes:
+                    field = change["field"].casefold()
+                    if field in previous:
+                        if previous[field] == fact_value(change["after"]):
+                            raise EventConflict(f"{field} already published")
+                        if previous[field] != fact_value(change["before"]):
+                            raise EventConflict(f"{field} does not match latest published value")
         db.execute("INSERT OR REPLACE INTO editorial_events VALUES (?, ?, ?, ?, ?, ?)",
                    (delivery, step, event, revision, mode, summary))
         db.execute("INSERT OR REPLACE INTO editorial_dates VALUES (?, ?, ?, ?)", (delivery, step, event, stamp))
-        db.executemany("INSERT OR IGNORE INTO editorial_aliases VALUES (?, ?)",
-                       [(alias, event) for alias in aliases])
+        db.execute("INSERT OR REPLACE INTO editorial_assessments VALUES (?, ?, ?, ?)",
+                   (delivery, step, event, json.dumps(metadata)))
+        if "changes" in metadata:
+            db.executemany("INSERT OR IGNORE INTO editorial_event_aliases VALUES (?, ?, ?, ?)",
+                           [(alias, delivery, step, event) for alias in aliases])
+        else:
+            db.executemany("INSERT OR IGNORE INTO editorial_aliases VALUES (?, ?)",
+                           [(alias, event) for alias in aliases])
 
 
-def timeline(db, now, *, scope="official"):
+def timeline(db, now, *, scope="official", event=None):
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if "deliveries" not in tables or (scope == "official" and "editorial_dates" not in tables):
         return []
@@ -112,12 +223,15 @@ def timeline(db, now, *, scope="official"):
               "LEFT JOIN (SELECT NULL event, NULL revision, NULL mode, NULL summary) e ON 0")
     dates = ("LEFT JOIN editorial_dates t ON (t.delivery, t.step, t.event) = (d.event, d.revision, e.event)"
              if "editorial_dates" in tables else "LEFT JOIN (SELECT NULL official_at) t ON 0")
+    assessments = ("LEFT JOIN editorial_assessments a ON (a.delivery, a.step, a.event) = (d.event, d.revision, e.event)"
+                   if "editorial_assessments" in tables else "LEFT JOIN (SELECT NULL data) a ON 0")
     filters = {
         "official": """d.status = 'sent' AND e.mode <> 'digest' AND (
             (length(t.official_at) > 10 AND t.official_at BETWEEN ? AND ?)
             OR (length(t.official_at) = 10 AND t.official_at BETWEEN ? AND ?))""",
         "legacy": "d.status = 'sent' AND t.official_at IS NULL",
         "pending": "d.status = 'pending'",
+        "event": "d.status IN ('sent', 'pending') AND coalesce(e.mode, '') <> 'digest'",
     }
     now = now.astimezone(timezone.utc)
     floor = now - timedelta(days=7)
@@ -125,14 +239,60 @@ def timeline(db, now, *, scope="official"):
     params = (floor.isoformat(timespec="microseconds"),
               now.isoformat(timespec="microseconds"), floor.astimezone(kst).date().isoformat(),
               now.astimezone(kst).date().isoformat()) if scope == "official" else ()
+    event_filter = ""
+    if event:
+        alias = db.execute("SELECT event FROM editorial_aliases WHERE alias = ?", (event.lower(),)).fetchone() \
+            if "editorial_aliases" in tables else None
+        if alias is None and "editorial_event_aliases" in tables:
+            alias = db.execute(ACTIVE_ALIAS, (event.lower(),)).fetchone()
+        event_filter = " AND lower(coalesce(e.event, d.event)) = ?"
+        params += (alias[0] if alias else event.lower(),)
+    limit = "" if scope == "event" and event else " LIMIT 200"
     rows = db.execute(f"""SELECT coalesce(e.event, d.event), coalesce(e.revision, d.revision),
-        e.mode, e.summary, t.official_at, d.at, d.status FROM deliveries d {events} {dates}
-        WHERE {filters[scope]} ORDER BY coalesce(t.official_at, d.at) DESC, d.event, d.revision LIMIT 200""", params)
-    return [dict(zip(("event", "revision", "mode", "summary", "official_at", "at", "status"), row)) for row in rows]
+        e.mode, e.summary, t.official_at, d.at, d.status, a.data FROM deliveries d {events} {dates} {assessments}
+        WHERE ({filters[scope]}){event_filter} ORDER BY coalesce(t.official_at, d.at) DESC, d.event, d.revision{limit}""", params)
+    columns = ("event", "revision", "mode", "summary", "official_at", "at", "status")
+    return [dict(zip(columns, row[:-1]), **json.loads(row[-1] or "{}")) for row in rows]
 
 
 def weekly_required(day, slot):
     return day.weekday() == 4 and slot == "1300"
+
+
+def validate_report_layout(report, *, has_updates):
+    lines = report.splitlines()
+    region = category = False
+    issues = []
+    for index, line in enumerate(lines):
+        if line.startswith("## "):
+            region = REGION.fullmatch(line) is not None
+            category = False
+        elif line.startswith("### "):
+            category = region and re.fullmatch(r"### .+ \(\d+건\)", line) is not None
+        elif line.startswith("#### ") and (region or ISSUE.fullmatch(line)):
+            issue = ISSUE.fullmatch(line)
+            if not category or not issue or int(issue[1]) != len(issues) + 1:
+                raise ValueError("briefing issue requires region, category and consecutive number")
+            if not re.match(r"> \d{4}-\d{2}-\d{2}\b", lines[index + 1] if index + 1 < len(lines) else ""):
+                raise ValueError("briefing issue requires a date on the next line")
+            issues.append(index)
+    if has_updates and not issues:
+        raise ValueError("briefing updates require issue sections")
+    if not issues:
+        return
+    preface = {re.sub(r"^\d+\.\s+", "", line.strip()) for line in lines[:issues[0]]}
+    for start, stop in zip(issues, issues[1:] + [len(lines)]):
+        if ISSUE.fullmatch(lines[start])[2] in preface:
+            raise ValueError("briefing preface repeats issue title")
+        section = lines[start + 2:stop]
+        end = next((i for i, line in enumerate(section) if line.startswith(("# ", "## ", "### "))), len(section))
+        if not any(direct_link(line) for line in section[:end]):
+            raise ValueError("briefing issue requires a descriptive direct link")
+        if stop < len(lines) and not any(
+            line == "---" and not section[i - 1].strip() and not section[i + 1].strip()
+            for i, line in enumerate(section[:end]) if 0 < i < len(section) - 1
+        ):
+            raise ValueError("briefing issues require a blank-line-delimited separator")
 
 
 def validate_weekly(report):

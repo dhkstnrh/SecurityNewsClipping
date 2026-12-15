@@ -125,7 +125,7 @@ def timestamp(value, fallback=None):
         return None
 
 
-def make_item(source, source_id, kind, url, title, details, published, updated, now, material=None):
+def make_item(source, source_id, kind, url, title, details, published, updated, now, material=None, *, daily=False):
     parsed = urlsplit(url)
     if (parsed.scheme not in {"https", "http"} or parsed.hostname not in ARTICLE_HOSTS[source]
             or parsed.username is not None or parsed.port not in {None, 443, 80}):
@@ -140,17 +140,17 @@ def make_item(source, source_id, kind, url, title, details, published, updated, 
         remainder or int(count.replace(",", "")) >= 10_000
         for count, remainder in IMPACT_COUNT.findall(title)
     )
-    if kind == "news" and not (
+    if not daily and kind == "news" and not (
         (SEVERE.search(text) or large_privacy_incident)
         and (INCIDENT.search(title) or CVE.search(title) or SEVERE.search(title))
     ):
         return None
-    if kind == "english-news" and not re.search(
+    if not daily and kind == "english-news" and not re.search(
         r"ransomware|data breach|stolen data|actively exploited|zero.day|confirmed exploitation|critical.{0,30}CVE",
         text, re.I
     ):
         return None
-    if kind == "vendor" and not (SEVERE.search(title + " " + details) or
+    if not daily and kind == "vendor" and not (SEVERE.search(title + " " + details) or
                                  re.search(r"CVSSv?\d*(?:\.\d)?\s+Score:\s*(?:9\.\d|10\.0)\b", details, re.I)):
         return None
     if not (published or updated) or max(filter(None, (published, updated))) > now + timedelta(minutes=10):
@@ -319,12 +319,17 @@ def bounded_map(keys, work, deadline, workers):
     return completed
 
 
-def parse_board(source, body, now, stats, deadline=None):
+def parse_board(source, body, now, stats, deadline=None, *, daily=False):
     board = BoardList(source)
     board.feed(body.decode("utf-8"))
     board.close()
     for source_id, (url, title, published) in board.rows.items():
         record_entry(stats, title, published, None, source_id, url)
+
+    if daily:
+        for source_id, (url, title, published) in board.rows.items():
+            yield make_item(source, source_id, "official", url, title, "", published, None, now, daily=True)
+        return
 
     advisories = {}
     if source == "kisa":
@@ -349,9 +354,9 @@ def parse_board(source, body, now, stats, deadline=None):
             yield make_item(source, source_id, "official", url, title, details, published, None, now)
 
 
-def parse_feed(source, kind, body, now, stats=None, deadline=None):
+def parse_feed(source, kind, body, now, stats=None, deadline=None, *, daily=False):
     if kind == "official":
-        yield from parse_board(source, body, now, stats, deadline)
+        yield from parse_board(source, body, now, stats, deadline, daily=daily)
         return
     if kind == "github":
         rows = json.loads(body)
@@ -368,7 +373,7 @@ def parse_feed(source, kind, body, now, stats=None, deadline=None):
                         row.get("cvss_severities") or row.get("cvss"),
                         sorted(item.get("cwe_id", "") for item in row.get("cwes", []))]
             yield make_item(source, row["ghsa_id"], kind, row["html_url"], row["summary"],
-                            row.get("cve_id") or "", published, updated, now, material)
+                            row.get("cve_id") or "", published, updated, now, material, daily=daily)
         return
     if kind == "kev":
         rows = json.loads(body)["vulnerabilities"]
@@ -384,7 +389,7 @@ def parse_feed(source, kind, body, now, stats=None, deadline=None):
                 "shortDescription", "requiredAction", "dueDate", "knownRansomwareCampaignUse", "notes"
             ))
             yield make_item(source, cve, kind, f"{KEV}?search={cve}",
-                            row["vulnerabilityName"], details, date, None, now)
+                            row["vulnerabilityName"], details, date, None, now, daily=daily)
         return
 
     if re.search(rb"<!\s*(DOCTYPE|ENTITY)", body, re.I) or b"\x00" in body[:16]:
@@ -412,7 +417,7 @@ def parse_feed(source, kind, body, now, stats=None, deadline=None):
         try:
             yield make_item(source, fields.get("guid") or fields.get("id") or url, kind, url,
                             fields.get("title"), fields.get("description") or fields.get("summary"),
-                            published, updated, now)
+                            published, updated, now, daily=daily)
         except ValueError:
             continue
 
@@ -435,14 +440,18 @@ def download(url, deadline=None, timeout=8):
         raise TimeoutError("feed deadline")
 
 
-def fetch(source, now, details=False, telemetry=None, deadline=None):
+def fetch(source, now, details=False, telemetry=None, deadline=None, *, daily=False):
     kind, url = FEEDS[source]
+    if daily and kind == "github":
+        url = url.replace("&severity=critical", "")
     stats = {"source": source, "http": None, "parsed": 0, "latest": None}
     try:
         stats["http"], body = download(url, deadline, 14 if source == "cert-eu" else 8) if deadline else download(url)
         stats["bytes"] = len(body)
         parse_deadline = deadline - 1 if deadline and kind == "official" else deadline
-        items = [item for item in parse_feed(source, kind, body, now, stats, parse_deadline) if item]
+        parsed = (parse_feed(source, kind, body, now, stats, parse_deadline, daily=True) if daily
+                  else parse_feed(source, kind, body, now, stats, parse_deadline))
+        items = [item for item in parsed if item]
         if not stats["parsed"] or stats["latest"] is None:
             raise ValueError("feed has no dated entries")
         stats["matched_before_lookback"] = len(items)
@@ -588,12 +597,13 @@ def source_health(db, telemetry, now):
     return changes
 
 
-def scan_feeds(now, details=False):
+def scan_feeds(now, details=False, *, daily=False):
     deadline = monotonic() + SCAN_SECONDS
 
     def fetch_with_stats(source):
         observed = {}
-        batch = fetch(source, now, details, observed, deadline)
+        batch = (fetch(source, now, details, observed, deadline, daily=True) if daily
+                 else fetch(source, now, details, observed, deadline))
         return batch, observed.get(source, {"error": "MissingTelemetry"})
 
     completed = bounded_map(FEEDS, fetch_with_stats, deadline, len(FEEDS))

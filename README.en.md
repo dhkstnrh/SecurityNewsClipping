@@ -42,15 +42,17 @@ The default command contacts live public feeds and shows source and candidate co
 
 Append `--scan` for counts only or `--preview` to show titles. Source errors and partial failures are reported with exit code 2. Run with `--help` for all options.
 
+## Briefing inputs and editorial decisions
+
+Run `python -B daily_feeds.py YYYY-MM-DD 0730` (or `1300`) for the briefing's feed candidates, collection window, and freshness across eleven sources. The assistant supplements the feed with web research and verifies original sources. Cards record evidence for exploitation, Korean impact, damage, and research value, plus material changes to an event. Use `urgent_discord.py rank` to inspect scores and unknowns, or `timeline --scope event --event EVENT` for the full event record. [Editorial guide](docs/EDITORIAL-GUIDE.md)
+
 ## Optional Discord delivery
 
 Prepare a reviewed card and report, a dedicated webhook, and its channel ID. `--discord DATE SLOT CARD REPORT --reviewed` validates the inputs and checks the delivery ledger for duplicates. For an offline format check, use the dry-run command in the configuration guide. [Discord configuration and DB migration](docs/CONFIGURATION.md)
 
-## Scheduled operation
-
-The morning and afternoon briefings reuse one dedicated Orca chat. Urgent alerts use a separate dedicated chat. Local monitoring recommends replacement after 60 observed reviews or two explicit context-limit errors. Quiet schedule slots, empty queues, already completed work, attachment-only recovery, and login failures do not count as reviews. An operator checks the ledger and run state before manually changing the existing schedule’s chat. [Scheduling, rotation, and recovery](docs/AUTOMATION.md)
-
 ## Detailed documentation
+
+- [Editorial guide and preflight checks (Korean)](docs/EDITORIAL-GUIDE.md)
 
 - [Architecture](docs/ARCHITECTURE.md)
 - [Orca authentication and scheduling](docs/AUTOMATION.md)
