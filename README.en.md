@@ -46,6 +46,12 @@ Append `--scan` for counts only or `--preview` to show titles. Source errors and
 
 Run `python -B daily_feeds.py YYYY-MM-DD 0730` (or `1300`) for the briefing's feed candidates, collection window, and freshness across eleven sources. The assistant supplements the feed with web research and verifies original sources. Cards record evidence for exploitation, Korean impact, damage, and research value, plus material changes to an event. Use `urgent_discord.py rank` to inspect scores and unknowns, or `timeline --scope event --event EVENT` for the full event record. [Editorial guide](docs/EDITORIAL-GUIDE.md)
 
+## Chat management
+
+Use four chats by default. Handle simple questions directly in Home. Reuse one chat for both daily briefings at 07:30 and 13:00 KST, a separate chat for urgent alerts, and a fourth for development and maintenance.
+
+Prefer the same worker for development, testing, and deployment. If a lock is held, check progress and avoid duplicate runs. Use another worker only when reuse is unavailable, independent review is required, or the existing task cannot be recovered. Record the reason, completed work, verification results, and remaining steps in a local handoff. An operator manually reviews any recommendation to rotate a scheduled chat. [Rotation criteria (Korean)](docs/AUTOMATION.md#전용-대화-관리)
+
 ## Optional Discord delivery
 
 Scheduled editors hand structured drafts to the project publisher, which validates the slot or claim, ledger, and payload before sending to the configured channel. Deployments with a separate publisher account may opt into independent approval. [Discord configuration and DB migration](docs/CONFIGURATION.md)
