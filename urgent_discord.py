@@ -18,11 +18,11 @@ from uuid import uuid4
 
 from urgent_collector import UTC, KST, STATE, NoRedirect, connect, download
 
-from editorial import (
+from src.editorial import (
     EventConflict, briefing_window, direct_link, manifest, ranked, reserve, timeline, validate_report_layout, validate_weekly,
     weekly_required,
 )
-from quality import save_week
+from src.quality import save_week
 
 
 MAX_CARD_BYTES = 256 * 1024

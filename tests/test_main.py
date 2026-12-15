@@ -70,7 +70,7 @@ class MainTest(unittest.TestCase):
                 network.assert_not_called()
 
     def test_scheduled_commands_publish_without_independent_approval(self):
-        example = Path(__file__).resolve().parent / "examples"
+        example = Path(__file__).resolve().parents[1] / "examples"
         card = example / "card.json"
         report = example / "report.md"
         event = json.loads(card.read_text(encoding="utf-8"))["events"][0]
@@ -152,7 +152,7 @@ class MainTest(unittest.TestCase):
                 self.assertEqual(rows[0]["status"], "sent")
 
     def test_reviewed_discord_uses_validation_and_deduplication(self):
-        example = Path(__file__).resolve().parent / "examples"
+        example = Path(__file__).resolve().parents[1] / "examples"
         args = ["--discord", "2026-12-11", "1300", str(example / "card.json"), str(example / "report.md")]
         metadata = {"channel_id": discord.CHANNEL}
 

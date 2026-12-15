@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from urgent_collector import KST, UTC, MAX_ITEMS, scan_feeds
-from editorial import briefing_window
+from src.editorial import briefing_window
 
 OUTPUT_BYTES = 2 * 1024 * 1024
 DATE_ONLY = {"cisa-kev": UTC, "kisa": KST, "pipc": KST}

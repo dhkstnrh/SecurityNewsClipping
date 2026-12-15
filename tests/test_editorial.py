@@ -8,12 +8,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-import editorial
+from src import editorial
 import schedule_health
 import urgent_collector as collector
 from urgent_collector import UTC
 import urgent_discord as discord
-from quality import save_week
+from src.quality import save_week
 
 NOW = datetime(2026, 12, 11, 4, tzinfo=UTC)
 LINK = "[공식 조사 결과](https://example.org/disclosures/1)"

@@ -57,6 +57,15 @@ python3 -m venv .venv
 
 Orca 예약은 원고를 작성하고 기존 지정 채널로 자동 발송합니다. 게시 helper가 회차·청구·장부·원고를 확인합니다. 별도 계정과 자격 증명을 준비한 환경에서는 독립 게시를 선택할 수 있습니다. [Discord 설정과 DB 이전](docs/CONFIGURATION.md)
 
+## 저장소 구성
+
+- [수집과 편집 구조](docs/ARCHITECTURE.md) · [공통 로직](src/) · [운영 도구](tools/)
+- [회귀 테스트](tests/) · [카드와 전문 예제](examples/) · [예약 템플릿](schedules/) · [편집 스킬](skills/daily-security-brief/SKILL.md)
+
+저장소 루트에서 기존 명령을 실행합니다. 회귀 검사는 `python -B -m unittest discover`, 공개 ZIP 생성과 검증은 `python -B package_release.py release.zip`을 사용합니다.
+
+공개 커밋 전에는 변경을 스테이징한 뒤 `python -B package_release.py release.zip --check-git`으로 허용 파일, 스테이징 내용과 GitHub 비공개 이메일 설정을 확인합니다.
+
 ## 상세 문서
 
 - [아키텍처](docs/ARCHITECTURE.md)

@@ -8,10 +8,10 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 import daily_feeds
-import editorial
+from src import editorial
 import urgent_collector as collector
 import urgent_discord as discord
-from test_editorial import CARD, EVENT, LINK
+from tests.test_editorial import CARD, EVENT, LINK
 
 
 class BriefingPipelineTest(unittest.TestCase):

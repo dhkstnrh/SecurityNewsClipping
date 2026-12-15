@@ -13,7 +13,7 @@ from pathlib import Path
 
 from urgent_collector import KST, STATE, connect
 from urgent_discord import brief_event, brief_gate, read_deliveries
-from session_review import observe
+from src.session_review import observe
 
 SCHEDULES = {
     "일간 보안 브리핑 · 디스코드": (7 * 60 + 30, 13 * 60),

@@ -17,3 +17,19 @@ __pycache__/
 *.log
 *.bak
 *.zip
+
+# Local operations and delivery evidence
+/VERIFICATION*.md
+/HARDENING-REPORT*.md
+/OPERATIONS.md
+/PORTFOLIO.md
+/SOURCES.md
+/private/
+/backups/
+*.pem
+*.key
+*.pfx
+*.jsonl
+*.tar.gz
+*.7z
+security-brief-*.md

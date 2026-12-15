@@ -56,6 +56,15 @@ Prefer the same worker for development, testing, and deployment. If a lock is he
 
 Scheduled editors hand structured drafts to the project publisher, which validates the slot or claim, ledger, and payload before sending to the configured channel. Deployments with a separate publisher account may opt into independent approval. [Discord configuration and DB migration](docs/CONFIGURATION.md)
 
+## Repository layout
+
+- [Architecture](docs/ARCHITECTURE.md) · [Shared logic](src/) · [Operations tools](tools/)
+- [Tests](tests/) · [Examples](examples/) · [Schedule templates](schedules/) · [Editorial skill](skills/daily-security-brief/SKILL.md)
+
+Run existing commands from the repository root. Use `python -B -m unittest discover` for regression tests and `python -B package_release.py release.zip` to build and verify the public archive.
+
+Before publishing, stage the changes and run `python -B package_release.py release.zip --check-git` to check the allowlist, staged content, and GitHub no-reply addresses.
+
 ## Detailed documentation
 
 - [Editorial guide and preflight checks (Korean)](docs/EDITORIAL-GUIDE.md)

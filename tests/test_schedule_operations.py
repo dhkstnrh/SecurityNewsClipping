@@ -9,11 +9,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-import restore_schedule as restore
-import rotation_check as rotation
+from tools import restore_schedule as restore
+from tools import rotation_check as rotation
 import schedule_health as health
 import urgent_discord as discord
-from session_review import observe
+from src.session_review import observe
 from urgent_collector import KST, connect
 
 NOW = datetime(2026, 12, 11, 14, tzinfo=KST)
