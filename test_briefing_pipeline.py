@@ -45,6 +45,23 @@ class BriefingPipelineTest(unittest.TestCase):
         self.assertEqual(run["sources"]["boannews"]["freshness"], "after_window")
         self.assertEqual(run["sources"]["kisa"]["status"], "failed")
 
+    def test_duplicate_prefers_latest_eligible_time_and_keeps_cutoff(self):
+        now = datetime(2026, 12, 15, 4, 20, tzinfo=collector.UTC)
+        cutoff = "2026-12-15T04:00:00+00:00"
+        early = "2026-12-15T03:00:00+00:00"
+        url = "https://www.boannews.com/article"
+        candidates = [
+            {"source": "boannews", "url": url, "title": "later outside slot",
+             "published": early, "updated": "2026-12-15T04:10:00+00:00"},
+            {"source": "boannews", "url": url, "title": "at cutoff",
+             "published": early, "updated": cutoff},
+        ]
+        with patch.object(daily_feeds, "scan_feeds", return_value={"boannews": (candidates, {})}):
+            result = daily_feeds.collect(self.state, now.date(), "1300", now)
+        self.assertEqual([(item["title"], item["eligible_at"]) for item in result["articles"]],
+                         [("at cutoff", cutoff)])
+
+
     def test_rank_and_persist_urgent_then_daily_without_wrong_merge(self):
         now = datetime(2026, 12, 15, 4, tzinfo=collector.UTC)
         day = date(2026, 12, 15)
@@ -96,11 +113,12 @@ class BriefingPipelineTest(unittest.TestCase):
                 event("same-under-new-revision", "100 people", "200 PEOPLE"),
                 event("conflicting-prior", "999 people", "300 people"),
                 event("wrong-alias", None, "300 people", event="another", aliases=["agency:notice-1"]),
+                event("ambiguous-title", None, "300 people", event="unconfirmed"),
             ):
                 with self.assertRaises(editorial.EventConflict):
                     discord.send(db, changed["event"], changed["revision"], {},
                                  entries=editorial.manifest({"events": [changed]}))
-            unrelated = event("first", None, "25 people", event="another")
+            unrelated = event("first", None, "25 people", event="another", canonical_title="Separate incident")
             discord.send(db, "another", "first", {}, entries=editorial.manifest({"events": [unrelated]}))
         with closing(collector.connect(self.state)) as db:
             history = editorial.timeline(db, now + timedelta(days=100), scope="event", event="agency:notice-1")

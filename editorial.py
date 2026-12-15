@@ -1,3 +1,5 @@
+import sqlite3
+from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlsplit
 import hashlib
@@ -66,7 +68,7 @@ def assessment(item):
                     or (before is not None and (not isinstance(before, str) or not 1 <= len(before.strip()) <= 200))
                     or not isinstance(source, str) or len(source) > 350 or not direct_link(source)):
                 raise ValueError("invalid milestone value or source")
-            key = field.casefold()
+            key = fact_field(field)
             if key in seen or (before is not None and fact_value(before) == fact_value(after)):
                 raise ValueError("milestone requires a distinct material change")
             seen.add(key)
@@ -75,7 +77,15 @@ def assessment(item):
 
 
 def fact_value(value):
-    return " ".join(unicodedata.normalize("NFKC", value).casefold().split()) if value is not None else None
+    if value is None:
+        return None
+    normalized = " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+    return re.sub(r"(?<![\d,])\d{1,3}(?:,\d{3})+(?![\d,])",
+                  lambda match: match[0].replace(",", ""), normalized)
+
+
+def fact_field(field):
+    return re.sub(r"[._-]+", "_", field.casefold())
 
 
 def ranked(card):
@@ -124,7 +134,7 @@ def manifest(card, *, official=False):
                 or sum(key.startswith("cve-") for key in vulnerabilities) > 1
             ):
                 raise ValueError("distinct vulnerabilities and incidents require separate event keys")
-        if normalized and "changes" not in metadata:
+        if normalized:
             keys.add("title:" + hashlib.sha256(normalized.encode()).hexdigest())
         if (seen - {event.lower()}) & keys:
             raise ValueError("duplicate event alias in manifest")
@@ -193,14 +203,16 @@ def reserve(db, delivery, step, entries):
                     WHERE a.event = ? AND d.status = 'sent' AND e.mode <> 'digest'
                     ORDER BY d.at, d.event, d.revision""", (event,)):
                     for change in json.loads(data).get("changes", []):
-                        previous[change["field"].casefold()] = fact_value(change["after"])
+                        previous[fact_field(change["field"])] = fact_value(change["after"])
                 for change in changes:
-                    field = change["field"].casefold()
+                    field = fact_field(change["field"])
                     if field in previous:
                         if previous[field] == fact_value(change["after"]):
                             raise EventConflict(f"{field} already published")
                         if previous[field] != fact_value(change["before"]):
                             raise EventConflict(f"{field} does not match latest published value")
+                    elif previous and change["before"] is not None:
+                        raise EventConflict(f"{field} has no verified previous value")
         db.execute("INSERT OR REPLACE INTO editorial_events VALUES (?, ?, ?, ?, ?, ?)",
                    (delivery, step, event, revision, mode, summary))
         db.execute("INSERT OR REPLACE INTO editorial_dates VALUES (?, ?, ?, ?)", (delivery, step, event, stamp))
@@ -312,3 +324,35 @@ def validate_weekly(report):
             or any(not any(line.strip() for line in section[start + 1:stop])
                    for start, stop in zip(headings, headings[1:] + [end]))):
         raise ValueError("Friday roundup incomplete")
+
+
+def briefing_window(path, day, slot, *, include_basis=False):
+    from urgent_collector import KST
+
+    cutoff = datetime.combine(day, datetime.min.time(), KST) + timedelta(
+        minutes=450 if slot == "0730" else 780)
+    previous = []
+    if path.exists():
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as reader:
+            if reader.execute("SELECT 1 FROM sqlite_master WHERE name='deliveries'").fetchone():
+                previous = reader.execute(
+                    "SELECT event FROM deliveries WHERE event LIKE 'daily:%' AND event < ? "
+                    "AND revision IN ('card','report') AND status='sent' AND message_id IS NOT NULL "
+                    "GROUP BY event HAVING count(*) = 2 ORDER BY event DESC LIMIT 1",
+                    (f"daily:{day.isoformat()}:{slot}",)).fetchall()
+    start = None
+    basis = "24h_fallback"
+    if previous:
+        _, raw_day, previous_slot = previous[0][0].split(":")
+        start = datetime.fromisoformat(raw_day).replace(
+            hour=int(previous_slot[:2]), minute=int(previous_slot[2:]), tzinfo=KST)
+        basis = "ledger"
+    if slot == "0730" and day.weekday() == 0:
+        weekend = (cutoff - timedelta(days=3)).replace(hour=13, minute=0)
+        if start is None or weekend < start:
+            start = weekend
+            basis = "monday_weekend_floor"
+    result = {"start": start.isoformat() if start else None, "cutoff": cutoff.isoformat()}
+    if include_basis:
+        result["window_basis"] = basis
+    return result

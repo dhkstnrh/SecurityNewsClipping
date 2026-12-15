@@ -1,4 +1,6 @@
 import argparse
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -6,34 +8,74 @@ import sqlite3
 import sys
 from contextlib import closing
 from datetime import date, datetime, timedelta
+from functools import cache
+from time import monotonic
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import ProxyHandler, Request, build_opener
 from uuid import uuid4
 
-from urgent_collector import UTC, KST, STATE, connect
+from urgent_collector import UTC, KST, STATE, NoRedirect, connect, download
 
 from editorial import (
-    EventConflict, direct_link, manifest, ranked, reserve, timeline, validate_report_layout, validate_weekly,
+    EventConflict, briefing_window, direct_link, manifest, ranked, reserve, timeline, validate_report_layout, validate_weekly,
     weekly_required,
 )
 from quality import save_week
 
 
-def local_setting(name):
-    if name in os.environ:
-        return os.environ[name]
+MAX_CARD_BYTES = 256 * 1024
+MAX_REPORT_BYTES = 1024 * 1024
+MAX_RECEIPT_BYTES = 64 * 1024
+CHANNEL = ""
+
+
+def bounded_file(path, limit):
+    with path.open("rb") as file:
+        data = file.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("input file exceeds limit")
+    return data
+
+
+def review_digest(action, *parts):
+    digest = hashlib.sha256(action.encode("ascii"))
+    for part in parts:
+        data = part if isinstance(part, bytes) else str(part).encode("utf-8")
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(data)
+    return digest.hexdigest()
+
+
+def publisher_mode():
+    mode = os.environ.get("SECURITY_NEWS_PUBLISHER_MODE", "scheduled")
+    if mode not in {"scheduled", "isolated"}:
+        raise ValueError("unknown publisher mode")
+    return mode
+
+
+@cache
+def publisher_settings():
+    if publisher_mode() == "isolated":
+        config = Path(os.environ["SECURITY_NEWS_PUBLISHER_CONFIG"])
+        if not config.is_absolute() or config.resolve().is_relative_to(Path(__file__).resolve().parent):
+            raise ValueError("publisher configuration must be outside the project")
+        return json.loads(bounded_file(config, 4096))
+
+    # Preserve the existing deployment configuration. Only the delivery path calls this.
+    allowed = {"DISCORD_WEBHOOK_URL", "DISCORD_CHANNEL_ID"}
+    settings = {}
     env_path = Path(__file__).resolve().with_name(".env")
-    if env_path.exists():
-        for line in env_path.read_text(encoding="utf-8-sig").splitlines():
+    if env_path.is_file():
+        for line in bounded_file(env_path, 16384).decode("utf-8-sig").splitlines():
             key, separator, value = line.strip().removeprefix("export ").partition("=")
-            if separator and key.strip() == name:
-                return value.strip().strip('\"\'')
-    return ""
+            if separator and key.strip() in allowed:
+                settings.setdefault(key.strip(), value.strip().strip(chr(34) + chr(39)))
+    return {"webhook": os.environ.get("DISCORD_WEBHOOK_URL", settings.get("DISCORD_WEBHOOK_URL", "")),
+            "channel": os.environ.get("DISCORD_CHANNEL_ID", settings.get("DISCORD_CHANNEL_ID", ""))}
 
 
-CHANNEL = local_setting("DISCORD_CHANNEL_ID")
 WEBHOOK = re.compile(r"https://discord\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+")
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,159}")
 DELIVERY_SCHEMA = """CREATE TABLE IF NOT EXISTS deliveries (
@@ -48,19 +90,23 @@ EVIDENCE_SCHEMA = """CREATE TABLE IF NOT EXISTS delivery_evidence (
 )"""
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
 def request_discord(url, payload=None, content_type="application/json"):
+    deadline = monotonic() + 12
     request = Request(url, data=payload, headers={
         "Content-Type": content_type, "User-Agent": "SecurityNewsClipping/1.0"
     })
-    with build_opener(NoRedirect()).open(request, timeout=12) as response:
+    with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=12) as response:
         if response.status != 200:
             raise ValueError("unexpected status")
-        return json.loads(response.read(65536))
+        data = bytearray()
+        while monotonic() < deadline:
+            chunk = response.read1(min(16384, MAX_RECEIPT_BYTES + 1 - len(data)))
+            if not chunk:
+                return json.loads(data)
+            data.extend(chunk)
+            if len(data) > MAX_RECEIPT_BYTES:
+                raise ValueError("Discord response exceeds limit")
+        raise TimeoutError("Discord response deadline")
 
 
 def discord(url, body=None):
@@ -79,8 +125,11 @@ def checked_card(card):
 
 
 def webhook():
-    value = local_setting("DISCORD_WEBHOOK_URL")
-    if WEBHOOK.fullmatch(value) and re.fullmatch(r"[0-9]{16,22}", CHANNEL):
+    global CHANNEL
+    config = publisher_settings()
+    value, channel = config["webhook"], config["channel"]
+    if WEBHOOK.fullmatch(value) and re.fullmatch(r"[0-9]{16,22}", channel):
+        CHANNEL = channel
         return value
     raise ValueError("Discord webhook and channel are required")
 
@@ -126,14 +175,20 @@ def send(db, event, revision, body, *, post=None, entries=(), snapshot=None):
     metadata = discord(url)
     if str(metadata.get("channel_id")) != CHANNEL:
         raise ValueError("webhook channel mismatch")
+    hook_id = str(metadata.get("id", ""))
+    if WEBHOOK.fullmatch(url) and hook_id != urlsplit(url).path.split("/")[3]:
+        raise ValueError("webhook identity mismatch")
     reference = "발송 참조 " + uuid4().hex
     if revision == "report" and event.startswith("daily:"):
         filename, data = body
-        expected = {"content": "Markdown 전문 · " + reference, "filename": filename, "size": len(data)}
+        expected = {"content": "Markdown 전문 · " + reference, "filename": filename, "size": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest()}
         body = (filename, data, expected["content"])
     else:
         body = {**body, "content": reference}
         expected = {"content": reference, "embeds": body.get("embeds", [])}
+    if hook_id:
+        expected["webhook_id"] = hook_id
     with db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE INDEX IF NOT EXISTS deliveries_status_at ON deliveries(status, at)")
@@ -237,7 +292,7 @@ def briefing_payload(card, report, *, strict=False):
     embed["footer"] = {"text": "다음 메시지에서 Markdown 전문을 열 수 있어요."}
     if re.search(r"discord(?:app)?\.com/api/webhooks/", json.dumps(body), re.I):
         raise ValueError("webhook in briefing card")
-    if not report.strip() or len(report) > 1024 * 1024:
+    if not report.strip() or len(report) > MAX_REPORT_BYTES:
         raise ValueError("invalid report size")
     if re.search(r"discord(?:app)?\.com/api/webhooks/", report.decode("utf-8"), re.I):
         raise ValueError("webhook in report")
@@ -287,6 +342,8 @@ def send_brief(db, day, slot, card=None, report=None, *, strict=False):
                       (event,)).fetchone():
             return 0
         raise ValueError("briefing payload unavailable")
+    if not isinstance(row[0], bytes) or not 0 < len(row[0]) <= MAX_REPORT_BYTES:
+        raise ValueError("invalid stored report size")
     filename = f"security-brief-{day.isoformat()}-{slot}.md"
     print("report:", end=" ")
     return send(db, event, "report", (filename, row[0]), post=multipart_report)
@@ -314,36 +371,6 @@ def mark_sent(db, event, revision, message_id):
             save_week(db, day, KST, UTC)
 
 
-def briefing_window(path, day, slot, *, include_basis=False):
-    cutoff = datetime.combine(day, datetime.min.time(), KST) + timedelta(
-        minutes=450 if slot == "0730" else 780)
-    previous = []
-    if path.exists():
-        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as reader:
-            if reader.execute("SELECT 1 FROM sqlite_master WHERE name='deliveries'").fetchone():
-                previous = reader.execute(
-                    "SELECT event FROM deliveries WHERE event LIKE 'daily:%' AND event < ? "
-                    "AND revision IN ('card','report') AND status='sent' AND message_id IS NOT NULL "
-                    "GROUP BY event HAVING count(*) = 2 ORDER BY event DESC LIMIT 1",
-                    (brief_event(day, slot),)).fetchall()
-    start = None
-    basis = "24h_fallback"
-    if previous:
-        _, raw_day, previous_slot = previous[0][0].split(":")
-        start = datetime.fromisoformat(raw_day).replace(
-            hour=int(previous_slot[:2]), minute=int(previous_slot[2:]), tzinfo=KST)
-        basis = "ledger"
-    if slot == "0730" and day.weekday() == 0:
-        weekend = (cutoff - timedelta(days=3)).replace(hour=13, minute=0)
-        if start is None or weekend < start:
-            start = weekend
-            basis = "monday_weekend_floor"
-    result = {"start": start.isoformat() if start else None, "cutoff": cutoff.isoformat()}
-    if include_basis:
-        result["window_basis"] = basis
-    return result
-
-
 def confirm_delivery(db, event, revision, message_id):
     prior = db.execute("SELECT status FROM deliveries WHERE event = ? AND revision = ?",
                        (event, revision)).fetchone()
@@ -363,10 +390,33 @@ def confirm_delivery(db, event, revision, message_id):
     if (receipt_id(receipt) != message_id or not hook_id
             or str(receipt.get("webhook_id")) != hook_id):
         raise ValueError("receipt does not match webhook")
-    verify_receipt(receipt, json.loads(evidence[0]))
+    expected = json.loads(evidence[0])
+    if expected.get("webhook_id", hook_id) != hook_id:
+        raise ValueError("delivery used a different webhook")
+    verify_receipt(receipt, expected)
+    if "filename" in expected:
+        digest = expected.get("sha256")
+        if digest is None:
+            snapshot = db.execute("SELECT report FROM briefing_payloads WHERE event = ?", (event,)).fetchone()
+            if not snapshot or len(snapshot[0]) != expected["size"]:
+                raise ValueError("legacy attachment has no verification snapshot")
+            digest = hashlib.sha256(snapshot[0]).hexdigest()
+        verify_attachment(receipt, expected["size"], digest)
     with db:
         mark_sent(db, event, revision, message_id)
     print("confirmed")
+
+
+def verify_attachment(receipt, size, digest):
+    if not 0 < size <= MAX_REPORT_BYTES:
+        raise ValueError("invalid attachment size")
+    attachment = urlsplit(receipt["attachments"][0]["url"])
+    if (attachment.scheme != "https" or attachment.netloc not in {"cdn.discordapp.com", "media.discordapp.net"}
+            or not attachment.path.startswith("/attachments/")):
+        raise ValueError("untrusted attachment location")
+    _, data = download(attachment.geturl(), timeout=12, max_bytes=size, direct=True)
+    if len(data) != size or not hmac.compare_digest(hashlib.sha256(data).hexdigest(), digest):
+        raise ValueError("attachment content mismatch")
 
 
 def recover_brief(db, day, slot, card, report, ids):
@@ -396,13 +446,7 @@ def recover_brief(db, day, slot, card, report, ids):
     filename = f"security-brief-{day.isoformat()}-{slot}.md"
     verify_receipt(report_receipt, {"content": report_receipt.get("content"),
                                     "filename": filename, "size": len(report)})
-    attachment = urlsplit(report_receipt["attachments"][0]["url"])
-    if (attachment.scheme != "https" or attachment.netloc not in {"cdn.discordapp.com", "media.discordapp.net"}
-            or not attachment.path.startswith("/attachments/")):
-        raise ValueError("untrusted attachment location")
-    with build_opener(NoRedirect()).open(attachment.geturl(), timeout=12) as response:
-        if response.read(len(report) + 1) != report:
-            raise ValueError("attachment content mismatch")
+    verify_attachment(report_receipt, len(report), hashlib.sha256(report).hexdigest())
     with db:
         db.execute("BEGIN IMMEDIATE")
         if db.execute("SELECT 1 FROM deliveries WHERE event = ? OR message_id IN (?, ?)",
@@ -465,6 +509,26 @@ def brief_gate(path, now, scheduled=None):
     return 0
 
 
+def check_schedule(day, slot, now):
+    hour, minute = int(slot[:2]), int(slot[2:])
+    cutoff = datetime.combine(day, datetime.min.time(), KST).replace(hour=hour, minute=minute)
+    # The precheck allows a 20-minute delayed start. Leave an hour for editing.
+    if not cutoff <= now <= cutoff + timedelta(minutes=80):
+        raise ValueError("outside scheduled briefing delivery window")
+
+
+def check_claim(db, token, ids, now):
+    if (not re.fullmatch(r"[0-9a-f]{32}", token or "") or not 1 <= len(ids) <= 25
+            or len(set(ids)) != len(ids) or any(not re.fullmatch(r"[0-9a-f]{64}", key) for key in ids)):
+        raise ValueError("invalid alert claim")
+    placeholders = ",".join("?" for _ in ids)
+    count = db.execute(f"""SELECT count(*) FROM review_attempts r JOIN candidates c ON r.candidate_id = c.id
+        WHERE r.claim_token = ? AND r.available_at > ? AND c.disposition IS NULL
+        AND c.id IN ({placeholders})""", (token, now.isoformat(), *ids)).fetchone()[0]
+    if count != len(ids):
+        raise ValueError("alert claim expired or candidate unavailable")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--state", type=Path, default=STATE)
@@ -487,15 +551,19 @@ def main(argv=None):
     post.add_argument("revision")
     post.add_argument("card", type=Path)
     post.add_argument("--dry-run", action="store_true")
+    post.add_argument("--claim", help="Current collector claim for a scheduled alert")
+    post.add_argument("--candidate", action="append", default=[], help="Candidate ID included in the alert")
     brief = actions.add_parser("brief")
     brief.add_argument("date", type=date.fromisoformat)
     brief.add_argument("slot", choices=["0730", "1300"])
     brief.add_argument("card", type=Path)
     brief.add_argument("report", type=Path)
     brief.add_argument("--dry-run", action="store_true")
+    brief.add_argument("--scheduled", action="store_true")
     resume = actions.add_parser("brief-resume")
     resume.add_argument("date", type=date.fromisoformat)
     resume.add_argument("slot", choices=["0730", "1300"])
+    resume.add_argument("--scheduled", action="store_true")
     confirm = actions.add_parser("confirm")
     confirm.add_argument("event")
     confirm.add_argument("revision")
@@ -505,13 +573,31 @@ def main(argv=None):
     recovery.add_argument("slot", choices=["0730", "1300"])
     recovery.add_argument("card", type=Path)
     recovery.add_argument("report", type=Path)
+    recovery.add_argument("--dry-run", action="store_true")
     recovery.add_argument("receipt_ids", nargs=2, metavar="MESSAGE_ID")
+    for command in (post, brief, recovery):
+        command.add_argument("--approved-sha256", help="Digest of the exact inputs independently reviewed by the publisher")
     args = parser.parse_args(argv)
+    if args.action in {"rank", "post", "brief", "brief-recover"}:
+        card_data = bounded_file(args.card, MAX_CARD_BYTES)
+        card = json.loads(card_data.decode("utf-8-sig"))
+    if args.action in {"brief", "brief-recover"}:
+        report = bounded_file(args.report, MAX_REPORT_BYTES)
+    digest = ""
+    if args.action in {"post", "brief", "brief-recover"} and publisher_mode() == "isolated":
+        if args.action == "post":
+            digest = review_digest(args.action, args.event, args.revision, card_data)
+        else:
+            ids = args.receipt_ids if args.action == "brief-recover" else ()
+            digest = review_digest(args.action, args.date, args.slot, card_data, report, *ids)
+        if not args.dry_run and not hmac.compare_digest(args.approved_sha256 or "", digest):
+            raise ValueError("independent review digest required")
+
     if args.action == "history":
         print(json.dumps(read_deliveries(args.state, args.event, args.pending)))
         return 0
     if args.action == "rank":
-        print(json.dumps(ranked(json.loads(args.card.read_text(encoding="utf-8-sig")))))
+        print(json.dumps(ranked(card)))
         return 0
     if args.action == "brief-gate":
         return brief_gate(args.state, datetime.now(KST))
@@ -521,7 +607,6 @@ def main(argv=None):
     if args.action == "post":
         if not KEY.fullmatch(args.event) or not KEY.fullmatch(args.revision):
             raise ValueError("invalid event or revision")
-        card = json.loads(args.card.read_text(encoding="utf-8-sig"))
         entries = manifest(card, official=True)
         if (len(entries) != 1 or entries[0][:2] != (args.event.lower(), args.revision.lower())
                 or entries[0][2] == "digest" or len(card.get("fields", [])) != 1
@@ -530,14 +615,18 @@ def main(argv=None):
         body = briefing_payload(card, b"urgent", strict=True)
         body["embeds"][0].pop("footer")
         if args.dry_run:
-            print("valid card")
+            print("valid card" + (" " + digest if digest else ""))
             return 0
     if args.action == "brief" and args.dry_run:
-        card = json.loads(args.card.read_text(encoding="utf-8-sig"))
-        report = args.report.read_bytes()
         validated_brief(args.date, args.slot, card, report)
-        print("valid briefing")
+        print("valid briefing" + (" " + digest if digest else ""))
         return 0
+    if args.action == "brief-recover" and args.dry_run:
+        validated_brief(args.date, args.slot, card, report, historical=True)
+        print("valid recovery" + (" " + digest if digest else ""))
+        return 0
+    if args.action in {"brief", "brief-resume"} and args.scheduled:
+        check_schedule(args.date, args.slot, datetime.now(KST))
     if args.action == "brief" and args.date != briefing_today():
         raise ValueError("a new briefing card must use today's KST date")
     if args.action == "timeline":
@@ -547,25 +636,26 @@ def main(argv=None):
             raise ValueError("--as-of requires a timezone offset")
         rows = []
         if args.state.exists():
-            from contextlib import closing
             with closing(sqlite3.connect(args.state.resolve().as_uri() + "?mode=ro", uri=True)) as reader:
                 rows = timeline(reader, args.as_of or datetime.now(UTC), scope=args.scope, event=args.event)
         print(json.dumps(rows))
         return 0
+    if args.action == "post" and (args.claim or args.candidate):
+        with closing(sqlite3.connect(args.state.resolve().as_uri() + "?mode=ro", uri=True)) as reader:
+            check_claim(reader, args.claim, args.candidate, datetime.now(UTC))
+    webhook()
     db = connect(args.state)
     try:
         db.execute(DELIVERY_SCHEMA)
         if args.action == "brief":
-            card = json.loads(args.card.read_text(encoding="utf-8-sig"))
-            return send_brief(db, args.date, args.slot, card, args.report.read_bytes(), strict=True)
+            return send_brief(db, args.date, args.slot, card, report, strict=True)
         if args.action == "brief-resume":
             return send_brief(db, args.date, args.slot)
         if args.action == "confirm":
             confirm_delivery(db, args.event, args.revision, args.message_id)
             return 0
         if args.action == "brief-recover":
-            card = json.loads(args.card.read_text(encoding="utf-8-sig"))
-            recover_brief(db, args.date, args.slot, card, args.report.read_bytes(), args.receipt_ids)
+            recover_brief(db, args.date, args.slot, card, report, args.receipt_ids)
             return 0
         return send(db, args.event, args.revision, body, entries=entries)
     finally:

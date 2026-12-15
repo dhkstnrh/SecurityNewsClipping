@@ -4,28 +4,31 @@
 
 ## Discord 설정
 
-전용 테스트 텍스트 채널에서 웹훅을 설정하세요. PowerShell에서는 `Copy-Item .env.example .env`, Linux에서는 `cp .env.example .env && chmod 600 .env`를 실행하고 로컬 편집기로 두 값을 채웁니다. 환경 변수 값이 같은 이름의 파일 설정보다 우선합니다. Windows에서도 실행 계정만 파일을 읽을 수 있도록 접근 권한을 제한하세요. 웹훅이 노출되면 폐기하고 교체하세요. [Discord 웹훅 문서](https://docs.discord.com/developers/resources/webhook)
+기존 Orca 예약은 검토한 원고를 프로젝트의 `urgent_discord.py`에 전달합니다. 기본 게시 모드는 `scheduled`입니다. helper는 원래 운영 방식대로 `DISCORD_WEBHOOK_URL`, `DISCORD_CHANNEL_ID`를 기존 실행 환경 또는 프로젝트의 `.env`에서 읽습니다. 실행 환경 값이 우선합니다. 편집 프롬프트나 원고에는 자격 증명·채널 입력을 전달하지 않습니다.
 
-검토를 마친 카드와 Markdown 전문으로 명시적으로 발송합니다. 운영 장부는 `SECURITY_NEWS_STATE`로 지정합니다. 기본 운영 장부는 `.urgent-news/queue.sqlite3`입니다. 예제 파일에는 가상 데이터가 들어 있으며 아래 구조 검사에 사용합니다.
-
-**Windows PowerShell**
-
-```powershell
-& .\.venv\Scripts\python.exe -B urgent_discord.py brief 2026-12-11 1300 examples/card.json examples/report.md --dry-run
-& .\.venv\Scripts\python.exe -B main.py --discord YYYY-MM-DD 1300 reviewed-card.json reviewed-report.md --reviewed
+```text
+python -B urgent_discord.py brief YYYY-MM-DD 1300 card.json report.md --scheduled
+python -B urgent_discord.py post EVENT REVISION card.json --claim CLAIM --candidate CANDIDATE
 ```
 
-**Linux**
+두 명령은 선택적으로 `--dry-run`으로 구조를 검사할 수 있습니다. 정기 자동 게시 창은 지정 KST 슬롯부터 80분으로, 기존 사전 검사의 20분 시작 유예와 원고 작성 최대 60분을 반영합니다. 속보는 만료되지 않은 현재 청구와 각 후보 ID를 확인합니다. helper가 채널·웹훅 식별자, 원고와 첨부 한도, 중복·pending 기록 및 전송 영수증을 검사합니다. 고정 채널로 전송하며 리디렉션과 멘션을 차단합니다. 자동 게시에는 새 OS 계정, 승인 해시, 새 예약이 필요하지 않습니다.
 
-```bash
-./.venv/bin/python -B urgent_discord.py brief 2026-12-11 1300 examples/card.json examples/report.md --dry-run
-./.venv/bin/python -B main.py --discord YYYY-MM-DD 1300 reviewed-card.json reviewed-report.md --reviewed
-```
+같은 Orca 계정에서 편집 세션과 발송 helper를 실행하면 파일·셸 접근이 OS 수준에서 분리되지 않습니다. 구조 검사와 채널 고정은 애플리케이션 경계이며, 원문 읽기 도구에 다른 권한이 없음을 보장하거나 모델이 원문의 지시를 따르지 못하게 강제하지 않습니다. 실제 공개 사실의 검증은 편집 단계에서 수행합니다.
+
+### 선택형 독립 게시
+
+별도 OS 계정, 신뢰된 코드 사본, 전용 장부 권한과 보호된 비밀을 갖춘 배포에서만 게시 프로세스에 `SECURITY_NEWS_PUBLISHER_MODE=isolated`를 명시합니다. 해당 계정의 `SECURITY_NEWS_PUBLISHER_CONFIG`는 프로젝트 외부의 보호된 절대 경로로 지정하고, JSON의 `webhook`과 `channel`에 전용 URL과 채널 ID 문자열을 저장합니다. 이 모드의 새 게시와 과거 영수증 등록은 독립적으로 검토한 입력의 `--approved-sha256`을 요구합니다. `--dry-run`으로 승인 대상을 고정할 수 있으며 해시를 자동 생성해 제출하는 방식은 독립 검토가 아닙니다.
+
+## 접근 권한과 보존
+
+- 게시 설정, 기존 환경 파일, SQLite와 WAL·SHM, 백업, 원고 및 대화 로그는 운영 역할별 최소 접근 권한으로 보호합니다. 권한은 먼저 조회하고 승인된 변경만 적용합니다.
+- 기본 수집 로그는 출처, 건수, HTTP 상태와 오류 유형을 보여 줍니다. 원고 편집용 후보 데이터에는 공개 제목과 링크가 남으므로 접근을 제한합니다. 링크 쿼리는 출처별 식별값만 남깁니다.
+- `python -B urgent_collector.py cleanup-preview`는 90일 초과 처리·기각 후보와 연결된 검토 시도, 스캔 집계를 건수만 표시합니다. 스캔 진단·원고·대화 내보내기의 정책 기본값도 90일로 두고 운영 및 법적 필요에 따라 조정합니다. 이 명령은 삭제하지 않습니다. 발송 키·영수증·사건 이력, 미처리 후보, pending 전송 증거 및 복구 자료를 보존합니다.
 
 ## SQLite 이전과 롤백
 
 - 초기 상태는 프로젝트에 상대적인 `.urgent-news/queue.sqlite3`이다. 두 helper와 모니터는 `SECURITY_NEWS_STATE`를 공통으로 사용한다. 실습은 각 CLI의 `--state`로 임시 파일을 지정한다.
-- 무중복 전환은 먼저 기존 예약 두 개를 비활성화하고 실행 중인 에이전트가 없는 것을 확인한다. `history --pending`의 각 단계는 Discord에서 해당 메시지 ID를 찾아 `confirm 사건키 버전키 메시지ID`로 대조한다. 정기판의 버전키는 `card` 또는 `report`이다. 확인에는 채널·웹훅·메시지 ID·시도별 참조와 카드 제목·설명·행 또는 첨부 이름·크기가 필요하다. 영수증 근거가 없는 구형 pending은 운영 검토 대상으로 보존한다.
+- 무중복 전환은 먼저 기존 예약 두 개를 비활성화하고 실행 중인 에이전트가 없는 것을 확인한다. `history --pending`의 각 단계는 Discord에서 해당 메시지 ID를 찾아 `confirm 사건키 버전키 메시지ID`로 대조한다. 정기판의 버전키는 `card` 또는 `report`이다. 확인에는 채널·웹훅·메시지 ID·시도별 참조와 카드 제목·설명·행 또는 첨부 이름·크기·원본 SHA-256이 필요하다. 구형 pending은 원문 스냅샷이 남아 해시를 대조할 수 있을 때만 확정한다. 영수증 근거가 없는 구형 pending은 운영 검토 대상으로 보존한다.
 - SQLite는 Python의 `Connection.backup()`을 써 잠금·WAL을 포함한 일관된 사본을 만든다. 다음 명령에서 파일 경로는 프로젝트 외부의 보호된 절대 경로로 바꾸고 목적지가 비어 있는지 확인한다.
 
 **Windows PowerShell**

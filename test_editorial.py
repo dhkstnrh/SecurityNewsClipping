@@ -86,8 +86,7 @@ class EditorialTest(unittest.TestCase):
                          "url": "https://cdn.discordapp.com/attachments/mock/report.md"}]}]
         with patch.object(discord, "webhook", return_value="https://example.org/mock"), patch.object(
             discord, "discord", side_effect=messages * 2,
-        ) as transport, patch.object(discord, "build_opener") as opener:
-            opener.return_value.open.side_effect = [io.BytesIO(b"altered"), io.BytesIO(report)]
+        ) as transport, patch.object(discord, "download", side_effect=[(200, b"altered"), (200, report)]):
             with self.assertRaisesRegex(ValueError, "attachment content"):
                 discord.recover_brief(self.db, day, "0730", CARD, report, ids)
             self.assertEqual(self.db.execute("SELECT count(*) FROM deliveries").fetchone()[0], 0)

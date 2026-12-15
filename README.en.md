@@ -48,7 +48,7 @@ Run `python -B daily_feeds.py YYYY-MM-DD 0730` (or `1300`) for the briefing's fe
 
 ## Optional Discord delivery
 
-Prepare a reviewed card and report, a dedicated webhook, and its channel ID. `--discord DATE SLOT CARD REPORT --reviewed` validates the inputs and checks the delivery ledger for duplicates. For an offline format check, use the dry-run command in the configuration guide. [Discord configuration and DB migration](docs/CONFIGURATION.md)
+Scheduled editors hand structured drafts to the project publisher, which validates the slot or claim, ledger, and payload before sending to the configured channel. Deployments with a separate publisher account may opt into independent approval. [Discord configuration and DB migration](docs/CONFIGURATION.md)
 
 ## Detailed documentation
 

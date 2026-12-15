@@ -50,3 +50,5 @@ flowchart LR
 - 예시는 가상 사건을 사용한다. [카드 JSON](../examples/card.json) · [Markdown 전문](../examples/report.md)
 
 [운영 및 이식 안내](../README.md) · [수집원 표](SOURCES.md)
+
+편집 단계는 외부 JSON과 원문을 데이터로 읽고 구조화한 원고를 프로젝트 helper에 전달한다. 기본 모드는 기존 예약에서 자동 발송하며, 별도 계정을 준비한 배포는 독립 게시 모드를 선택할 수 있다. 채널과 이전 발송 키 확인, pending 선기록, 영수증 검증은 게시 코드에서 수행한다. 복구 시 Discord CDN 허용 주소에서 첨부를 리디렉션 없이 가져와 SHA-256을 비교한다. 실제 OS 계정과 도구 경계는 설정 문서를 따른다.

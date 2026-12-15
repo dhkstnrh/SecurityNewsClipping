@@ -6,9 +6,10 @@ import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from urgent_collector import KST, UTC, scan_feeds
-from urgent_discord import briefing_window
+from urgent_collector import KST, UTC, MAX_ITEMS, scan_feeds
+from editorial import briefing_window
 
+OUTPUT_BYTES = 2 * 1024 * 1024
 DATE_ONLY = {"cisa-kev": UTC, "kisa": KST, "pipc": KST}
 
 
@@ -40,16 +41,18 @@ def collect(path, day, slot, now):
         selected = {}
         for item in batch or ():
             timestamps = [datetime.fromisoformat(item[field]) for field in ("published", "updated") if item[field]]
-            eligible = {"in_window", "date_overlap_verify"}
-            discovery = next((value for stamp in timestamps
-                              if (value := window_status(source, stamp, start, end)) in eligible), None)
-            if discovery:
+            eligible = [(stamp, value) for stamp in timestamps
+                        if (value := window_status(source, stamp, start, end))
+                        in {"in_window", "date_overlap_verify"}]
+            if eligible:
+                stamp, discovery = max(eligible)
                 key = item["url"]
-                if key not in selected or max(item["published"] or "", item["updated"] or "") > max(
-                    selected[key]["published"] or "", selected[key]["updated"] or ""
-                ):
-                    selected[key] = {**item, "window_status": discovery}
-        articles.extend(selected.values())
+                if key not in selected or stamp.isoformat() > selected[key]["eligible_at"]:
+                    selected[key] = {**item, "window_status": discovery, "eligible_at": stamp.isoformat()}
+        ordered = sorted(selected.values(), key=lambda row: (row["eligible_at"], row["url"]), reverse=True)
+        if len(ordered) > MAX_ITEMS:
+            status = "partial"
+        articles.extend(ordered[:MAX_ITEMS])
         sources[source] = {
             "status": status,
             "error": stats.get("error"),
@@ -58,12 +61,24 @@ def collect(path, day, slot, now):
             "freshness": (window_status(source, datetime.fromisoformat(latest["utc"]), start, end)
                           if status != "failed" and latest else "unknown"),
             "parsed": stats.get("parsed", 0),
-            "selected": len(selected),
+            "selected": min(len(selected), MAX_ITEMS),
+            "omitted": max(0, len(selected) - MAX_ITEMS),
         }
-    articles.sort(key=lambda item: (max(item["published"] or "", item["updated"] or ""), item["url"]), reverse=True)
+    articles.sort(key=lambda item: (item["eligible_at"], item["url"]), reverse=True)
+    bounded, remaining = [], OUTPUT_BYTES - 16384
+    for item in articles:
+        size = len(json.dumps(item)) + 2
+        if size <= remaining:
+            bounded.append(item)
+            remaining -= size
+        else:
+            row = sources[item["source"]]
+            row["status"] = "partial"
+            row["omitted"] += 1
+            row["selected"] -= 1
     return {"start": start.isoformat(), "cutoff": cutoff.isoformat(), "observed_at": now.isoformat(),
             "effective_end": end.isoformat(), "window_basis": window["window_basis"],
-            "sources": sources, "articles": articles}
+            "sources": sources, "articles": bounded}
 
 
 def main():

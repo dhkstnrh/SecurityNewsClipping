@@ -13,9 +13,9 @@ from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
 from time import monotonic
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
 from xml.etree import ElementTree
 
@@ -72,7 +72,12 @@ IMPACT_COUNT = re.compile(r"(?<![\d,])(\d[\d,]{0,14})(?:\s*만\s*(\d[\d,]{0,4}))
 LOOKBACK = timedelta(hours=36)
 CLAIM_TIMEOUT = timedelta(minutes=30)
 RETRY_HOURS = (4, 8, 16, 24)
-MAX_BYTES = 8 * 1024 * 1024
+MAX_BYTES = 4 * 1024 * 1024
+DETAIL_BYTES = 512 * 1024
+MAX_ROWS = 6000
+MAX_ITEMS = 150
+MAX_DETAILS = 12
+RETENTION_DAYS = 90
 SCAN_SECONDS = 30
 CLAIM_LIMIT = 25
 BOARD_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -130,7 +135,19 @@ def make_item(source, source_id, kind, url, title, details, published, updated, 
     if (parsed.scheme not in {"https", "http"} or parsed.hostname not in ARTICLE_HOSTS[source]
             or parsed.username is not None or parsed.port not in {None, 443, 80}):
         return None
-    url = parsed._replace(scheme="https", netloc=parsed.hostname, fragment="").geturl()
+    allowed_query = {
+        "kisa": ("bbsId", "menuNo", "nttId"),
+        "pipc": ("bbsId", "mCode", "nttId"),
+        "cisa-kev": ("search",),
+        "boannews": ("idx",), "dailysecu": ("idxno",),
+        "cisco": ("advisoryId",), "fortinet": ("id",),
+    }.get(source, ())
+    query = parse_qs(parsed.query)
+    kept = [(key, values[0]) for key in allowed_query if len(values := query.get(key, [])) == 1
+            and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", values[0])]
+    url = parsed._replace(scheme="https", netloc=parsed.hostname, query=urlencode(kept), fragment="").geturl()
+    if len(url) > 1024:
+        return None
     title, details = clean(title), clean(details)
     if not title:
         return None
@@ -153,9 +170,14 @@ def make_item(source, source_id, kind, url, title, details, published, updated, 
     if not daily and kind == "vendor" and not (SEVERE.search(title + " " + details) or
                                  re.search(r"CVSSv?\d*(?:\.\d)?\s+Score:\s*(?:9\.\d|10\.0)\b", details, re.I)):
         return None
-    if not (published or updated) or max(filter(None, (published, updated))) > now + timedelta(minutes=10):
+    stamps = [stamp for stamp in (published, updated) if stamp is not None]
+    if not stamps or (min(stamps) if daily else max(stamps)) > now + timedelta(minutes=10):
         return None
-    source_id = source_id.strip() or url
+    source_id = source_id.strip()
+    if "://" in source_id or not source_id:
+        source_id = url
+    elif not re.fullmatch(r"[A-Za-z0-9._:-]{1,160}", source_id):
+        source_id = hashlib.sha256(source_id.encode()).hexdigest()
     identity = f"{source}\n{source_id}"
     fingerprint = json.dumps([identity, title.casefold(), details.casefold()], ensure_ascii=False)
     if material is not None:
@@ -276,7 +298,7 @@ def kisa_advisory_text(url, deadline=None):
     failures = []
     for _ in range(2):
         try:
-            _, body = download(url, deadline) if deadline else download(url)
+            _, body = download(url, deadline, max_bytes=DETAIL_BYTES) if deadline else download(url)
             article = KisaArticle()
             article.feed(body.decode("utf-8"))
             article.close()
@@ -290,7 +312,7 @@ def kisa_advisory_text(url, deadline=None):
                 break
         except (OSError, ValueError) as exc:
             failures.append(type(exc).__name__)
-    print(f"kisa advisory {urlsplit(url).query.rsplit('&', 1)[-1]}: {'/'.join(failures)}", file=sys.stderr)
+    print(f"kisa advisory: {'/'.join(failures)}", file=sys.stderr)
     return None
 
 
@@ -323,11 +345,12 @@ def parse_board(source, body, now, stats, deadline=None, *, daily=False):
     board = BoardList(source)
     board.feed(body.decode("utf-8"))
     board.close()
-    for source_id, (url, title, published) in board.rows.items():
+    rows = list(limited_rows(board.rows.items(), stats, deadline))
+    for source_id, (url, title, published) in rows:
         record_entry(stats, title, published, None, source_id, url)
 
     if daily:
-        for source_id, (url, title, published) in board.rows.items():
+        for source_id, (url, title, published) in rows:
             yield make_item(source, source_id, "official", url, title, "", published, None, now, daily=True)
         return
 
@@ -336,12 +359,12 @@ def parse_board(source, body, now, stats, deadline=None, *, daily=False):
         urls = [url for url, title, published in board.rows.values()
                 if KISA_ADVISORY.search(title) and now - timedelta(days=7) < published <= now]
         if urls:
-            completed = bounded_map(urls, lambda url: kisa_advisory_text(url, deadline) if deadline
+            completed = bounded_map(urls[:MAX_DETAILS], lambda url: kisa_advisory_text(url, deadline) if deadline
                                     else kisa_advisory_text(url), deadline or (monotonic() + 25), 8)
             advisories = {url: completed.get(url) for url in urls}
     if stats is not None:
-        stats["partial"] = sum(value is None for value in advisories.values())
-    for source_id, (url, title, published) in board.rows.items():
+        stats["partial"] = stats.get("partial", 0) + sum(value is None for value in advisories.values())
+    for source_id, (url, title, published) in rows:
         details = advisories.get(url) or ""
         if source == "kisa":
             selected = KISA_INCIDENT.search(title) or (
@@ -354,6 +377,15 @@ def parse_board(source, body, now, stats, deadline=None, *, daily=False):
             yield make_item(source, source_id, "official", url, title, details, published, None, now)
 
 
+def limited_rows(rows, stats, deadline):
+    for index, row in enumerate(rows):
+        if index >= MAX_ROWS or (deadline is not None and monotonic() >= deadline):
+            if stats is not None:
+                stats["partial"] = stats.get("partial", 0) + 1
+            break
+        yield row
+
+
 def parse_feed(source, kind, body, now, stats=None, deadline=None, *, daily=False):
     if kind == "official":
         yield from parse_board(source, body, now, stats, deadline, daily=daily)
@@ -362,7 +394,7 @@ def parse_feed(source, kind, body, now, stats=None, deadline=None, *, daily=Fals
         rows = json.loads(body)
         if not isinstance(rows, list):
             raise ValueError("invalid GitHub advisory list")
-        for row in rows:
+        for row in limited_rows(rows, stats, deadline):
             published, updated = timestamp(row["published_at"]), timestamp(row["updated_at"])
             record_entry(stats, row["summary"], published, updated)
             packages = sorted(json.dumps({key: vulnerability.get(key) for key in
@@ -379,7 +411,7 @@ def parse_feed(source, kind, body, now, stats=None, deadline=None, *, daily=Fals
         rows = json.loads(body)["vulnerabilities"]
         if not isinstance(rows, list):
             raise ValueError("invalid KEV catalog")
-        for row in rows:
+        for row in limited_rows(rows, stats, deadline):
             cve = row["cveID"]
             if not CVE.fullmatch(cve):
                 continue
@@ -397,9 +429,8 @@ def parse_feed(source, kind, body, now, stats=None, deadline=None, *, daily=Fals
     root = ElementTree.fromstring(body)
     if root.tag.rsplit("}", 1)[-1].lower() not in {"rss", "rdf", "feed"}:
         raise ValueError("not a feed")
-    for row in root.iter():
-        if row.tag.rsplit("}", 1)[-1] not in {"item", "entry"}:
-            continue
+    rows = (row for row in root.iter() if row.tag.rsplit("}", 1)[-1] in {"item", "entry"})
+    for row in limited_rows(rows, stats, deadline):
         fields = {}
         for node in row:
             key = node.tag.rsplit("}", 1)[-1]
@@ -422,20 +453,34 @@ def parse_feed(source, kind, body, now, stats=None, deadline=None, *, daily=Fals
             continue
 
 
-def download(url, deadline=None, timeout=8):
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def download(url, deadline=None, timeout=8, *, max_bytes=None, direct=False):
+    if max_bytes is None:
+        max_bytes = MAX_BYTES
     deadline = deadline or (monotonic() + timeout)
     remaining = deadline - monotonic()
     if remaining <= 0:
         raise TimeoutError("feed deadline")
+    target = urlsplit(url)
+    if (target.scheme != "https" or not target.hostname or target.username is not None
+            or target.port not in {None, 443}):
+        raise ValueError("invalid HTTPS destination")
     request = Request(url, headers={"User-Agent": "SecurityNewsClipping/1.0"})
-    with urlopen(request, timeout=min(timeout, remaining)) as response:
+    handlers = [NoRedirect()]
+    if direct:
+        handlers.append(ProxyHandler({}))
+    with build_opener(*handlers).open(request, timeout=min(timeout, remaining)) as response:
         body = bytearray()
         while monotonic() < deadline:
-            chunk = response.read1(65536)
+            chunk = response.read1(min(65536, max_bytes + 1 - len(body)))
             if not chunk:
                 return response.status, bytes(body)
             body.extend(chunk)
-            if len(body) > MAX_BYTES:
+            if len(body) > max_bytes:
                 raise ValueError("feed exceeds limit")
         raise TimeoutError("feed deadline")
 
@@ -449,9 +494,12 @@ def fetch(source, now, details=False, telemetry=None, deadline=None, *, daily=Fa
         stats["http"], body = download(url, deadline, 14 if source == "cert-eu" else 8) if deadline else download(url)
         stats["bytes"] = len(body)
         parse_deadline = deadline - 1 if deadline and kind == "official" else deadline
-        parsed = (parse_feed(source, kind, body, now, stats, parse_deadline, daily=True) if daily
-                  else parse_feed(source, kind, body, now, stats, parse_deadline))
+        parsed = parse_feed(source, kind, body, now, stats, parse_deadline, daily=daily)
         items = [item for item in parsed if item]
+        items.sort(key=lambda item: max(item["published"] or "", item["updated"] or ""), reverse=True)
+        if not daily and kind != "kev" and len(items) > MAX_ITEMS:
+            stats["partial"] = stats.get("partial", 0) + len(items) - MAX_ITEMS
+            del items[MAX_ITEMS:]
         if not stats["parsed"] or stats["latest"] is None:
             raise ValueError("feed has no dated entries")
         stats["matched_before_lookback"] = len(items)
@@ -466,7 +514,7 @@ def fetch(source, now, details=False, telemetry=None, deadline=None, *, daily=Fa
         if telemetry is not None:
             telemetry[source] = stats
         if details:
-            print(json.dumps(stats), file=sys.stderr)
+            print(json.dumps({key: value for key, value in stats.items() if key != "latest"}), file=sys.stderr)
 
 
 def connect(path):
@@ -602,12 +650,33 @@ def scan_feeds(now, details=False, *, daily=False):
 
     def fetch_with_stats(source):
         observed = {}
-        batch = (fetch(source, now, details, observed, deadline, daily=True) if daily
-                 else fetch(source, now, details, observed, deadline))
+        batch = fetch(source, now, details, observed, deadline, daily=daily)
         return batch, observed.get(source, {"error": "MissingTelemetry"})
 
     completed = bounded_map(FEEDS, fetch_with_stats, deadline, len(FEEDS))
     return {source: completed.get(source, (None, {"error": "ScanDeadline"})) for source in FEEDS}
+
+
+def cleanup_preview(path, now):
+    cutoff = (now - timedelta(days=RETENTION_DAYS)).isoformat()
+    counts = {"processed_candidates": 0, "review_attempts": 0, "scan_diagnostics": 0}
+    if path.is_file():
+        from contextlib import closing
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "candidates" in tables:
+                predicate = " FROM candidates WHERE disposition IN ('processed','rejected') AND observed < ?"
+                counts["processed_candidates"] = db.execute("SELECT count(*)" + predicate, (cutoff,)).fetchone()[0]
+                if "review_attempts" in tables:
+                    counts["review_attempts"] = db.execute(
+                        "SELECT count(*) FROM review_attempts WHERE candidate_id IN (SELECT id" + predicate + ")",
+                        (cutoff,),
+                    ).fetchone()[0]
+            if "quality_scans" in tables:
+                counts["scan_diagnostics"] = db.execute(
+                    "SELECT count(*) FROM quality_scans WHERE at < ?", (cutoff,),
+                ).fetchone()[0]
+    return {"mode": "preview", "before": cutoff, **counts}
 
 
 def main():
@@ -616,9 +685,10 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     scan = commands.add_parser("scan")
     scan.add_argument("--probe", action="store_true", help="Fetch feeds without reading or writing the queue")
-    scan.add_argument("--details", action="store_true", help="Log entry counts and latest untrusted titles")
+    scan.add_argument("--details", action="store_true", help="Log source counts and status codes")
     commands.add_parser("pending")
     commands.add_parser("health")
+    commands.add_parser("cleanup-preview", help="Count retention candidates without modifying SQLite")
     commands.add_parser("claim")
     ack = commands.add_parser("ack")
     ack.add_argument("disposition", choices=["processed", "rejected"])
@@ -629,6 +699,9 @@ def main():
     defer.add_argument("--claim", required=True)
     defer.add_argument("--reason", choices=["original_unverified", "delivery_uncertain", "time_limit"])
     args = parser.parse_args()
+    if args.command == "cleanup-preview":
+        print(json.dumps(cleanup_preview(args.state, datetime.now(UTC))))
+        return 0
     if args.command == "scan":
         now = datetime.now(UTC)
         results = scan_feeds(now, args.details).values()

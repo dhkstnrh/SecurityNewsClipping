@@ -30,6 +30,32 @@ class CollectorTest(unittest.TestCase):
             with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
                 return collector.main(), output.getvalue()
 
+    def test_feed_location_and_retention_boundaries(self):
+        self.assertIsNone(collector.NoRedirect().redirect_request(None, None, 302, "", {}, "https://example.org"))
+        with self.assertRaisesRegex(ValueError, "HTTPS"):
+            collector.download("http://example.org")
+        item = collector.make_item("boannews", "https://www.boannews.com/news?private=value", "news",
+                                   "https://www.boannews.com/news?private=value&idx=42#section",
+                                   "Fixture", "", self.now, None, self.now, daily=True)
+        self.assertEqual(item["url"], "https://www.boannews.com/news?idx=42")
+        self.assertEqual(item["source_id"], item["url"])
+        self.assertEqual(collector.cleanup_preview(self.state, self.now)["processed_candidates"], 0)
+        self.assertFalse(self.state.exists())
+        with contextlib.closing(collector.connect(self.state)) as db, db:
+            old = (self.now - timedelta(days=91)).isoformat()
+            db.executemany("INSERT INTO candidates VALUES (?, 'fixture', ?, '{}', ?)",
+                           [("processed", old, "processed"), ("open", old, None)])
+        self.assertEqual(collector.cleanup_preview(self.state, self.now)["processed_candidates"], 1)
+        with contextlib.closing(collector.connect(self.state)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM candidates").fetchone()[0], 2)
+
+    def test_parser_limits_signal_partial_results(self):
+        stats = {}
+        with patch.object(collector, "MAX_ROWS", 1):
+            self.assertEqual(list(collector.limited_rows([1, 2], stats, monotonic() + 5)), [1])
+        self.assertEqual(stats, {"partial": 1})
+        self.assertEqual(list(collector.limited_rows([1], stats, monotonic() - 1)), [])
+
     def test_original_403_is_not_retried(self):
         original = "https://example.org/advisories/item"
         with patch.object(collector, "download", side_effect=HTTPError(original, 403, "", {}, None)) as get:
@@ -37,7 +63,7 @@ class CollectorTest(unittest.TestCase):
         get.assert_called_once_with(original)
 
     def scan(self, item):
-        def fetch(source, now, details, telemetry, deadline):
+        def fetch(source, now, details, telemetry, deadline, *, daily=False):
             telemetry[source] = {"latest": {"utc": now.isoformat()}}
             return [item] if item else []
         with patch.object(collector, "fetch", side_effect=fetch):
@@ -84,7 +110,7 @@ class CollectorTest(unittest.TestCase):
 
     def test_partial_source_failure_keeps_healthy_source_results(self):
         candidate = self.sample("고객 정보 유출 확인")
-        with patch.object(collector, "fetch", side_effect=lambda source, now, details, telemetry, deadline:
+        with patch.object(collector, "fetch", side_effect=lambda source, now, details, telemetry, deadline, **kwargs:
                           [candidate] if source == "boannews" else None):
             self.assertEqual(self.command("scan")[0], 0)
             self.assertEqual(self.pending(), [candidate])
@@ -154,7 +180,8 @@ class CollectorTest(unittest.TestCase):
                 items = list(collector.parse_board("kisa", body, self.now, stats))
         self.assertEqual(request.call_count, 4)
         self.assertEqual(stats["partial"], 1)
-        self.assertIn("nttId=2: TimeoutError", errors.getvalue())
+        self.assertIn("kisa advisory: TimeoutError", errors.getvalue())
+        self.assertNotIn("nttId", errors.getvalue())
         self.assertEqual(stats["parsed"], 6)
         self.assertEqual(stats["latest"]["title"], "제품 보안 업데이트 권고")
         self.assertEqual([item["source_id"] for item in items], ["1", "3"])
@@ -335,8 +362,13 @@ class CollectorTest(unittest.TestCase):
             for wrong in (card_id, report_id):
                 with self.assertRaises(ValueError):
                     discord.confirm_delivery(db, event, "report", wrong)
-            messages[report_id]["attachments"][0]["size"] = 6
-            discord.confirm_delivery(db, event, "report", report_id)
+            messages[report_id]["attachments"][0].update(
+                size=6, url="https://cdn.discordapp.com/attachments/mock/report.md")
+            with patch.object(discord, "download", return_value=(200, b"forged")):
+                with self.assertRaisesRegex(ValueError, "attachment content"):
+                    discord.confirm_delivery(db, event, "report", report_id)
+            with patch.object(discord, "download", return_value=(200, b"report")):
+                discord.confirm_delivery(db, event, "report", report_id)
             self.assertEqual(discord.send_brief(db, day, "0730"), 0)
 
     def test_large_backlog_is_bounded_and_expired_token_cannot_ack(self):
@@ -381,8 +413,9 @@ class CollectorTest(unittest.TestCase):
             status = 200
 
         with patch.object(collector, "MAX_BYTES", 4), patch.object(
-            collector, "urlopen", return_value=Response(b"12345")
-        ):
+            collector, "build_opener"
+        ) as opener:
+            opener.return_value.open.return_value = Response(b"12345")
             with self.assertRaisesRegex(ValueError, "exceeds limit"):
                 collector.download("https://example.invalid")
 

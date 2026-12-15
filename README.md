@@ -49,7 +49,7 @@ python3 -m venv .venv
 
 ## 선택적 Discord 발송
 
-검토를 마친 카드와 전문, 전용 웹훅과 채널 ID를 준비하세요. `--discord DATE SLOT CARD REPORT --reviewed`는 입력을 검증하고 발송 장부에서 중복을 확인합니다. 구조 검사만 할 때는 설정 문서의 dry-run을 사용하세요. [Discord 설정과 DB 이전](docs/CONFIGURATION.md)
+Orca 예약은 원고를 작성하고 기존 지정 채널로 자동 발송합니다. 게시 helper가 회차·청구·장부·원고를 확인합니다. 별도 계정과 자격 증명을 준비한 환경에서는 독립 게시를 선택할 수 있습니다. [Discord 설정과 DB 이전](docs/CONFIGURATION.md)
 
 ## 상세 문서
 

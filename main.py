@@ -46,13 +46,14 @@ def main(argv=None):
     modes.add_argument("--discord", nargs=4, metavar=("DATE", "SLOT", "CARD", "REPORT"),
                        help="Deliver a reviewed briefing using the configured Discord webhook")
     parser.add_argument("--reviewed", action="store_true", help="Confirm review of the Discord inputs")
+    parser.add_argument("--approved-sha256", help="Digest from independent publisher review")
     args = parser.parse_args(argv)
     if args.reviewed != bool(args.discord):
         parser.error("--discord and --reviewed must be used together")
     if args.discord:
         import urgent_discord
 
-        return urgent_discord.run(["brief", *args.discord])
+        return urgent_discord.run(["brief", *args.discord, "--approved-sha256", args.approved_sha256 or ""])
     try:
         return scan(preview=not args.scan)
     except (OSError, sqlite3.Error, ValueError) as error:
