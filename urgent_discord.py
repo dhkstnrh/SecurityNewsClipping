@@ -210,7 +210,7 @@ def send(db, event, revision, body, *, post=None, entries=(), snapshot=None, col
         if entries or snapshot is not None:
             reserve(db, event, revision, entries)
         if snapshot is not None:
-            checkpoints.stage(db, event, collection)
+            checkpoints.stage(db, event, collection, snapshot[1])
             db.execute("INSERT INTO briefing_payloads VALUES (?, ?, ?) "
                        "ON CONFLICT(event) DO UPDATE SET card=excluded.card, report=excluded.report",
                        (event, *snapshot))
@@ -412,7 +412,7 @@ def mark_sent(db, event, revision, message_id):
 ABANDONED = "abandoned_unverified"
 
 
-def reconcile(db, event, revision, reason, evidence, *, approved_at):
+def reconcile(db, event, revision, reason, evidence, *, approved_at, reviewer=None):
     """Bind human approval to this pending reservation, even across a concurrent rejection."""
     if not all(8 <= len(x.strip()) <= 500 for x in (reason, evidence)):
         raise ValueError("reason and evidence references required")
@@ -427,6 +427,12 @@ def reconcile(db, event, revision, reason, evidence, *, approved_at):
                                  "AND status='pending' AND message_id IS NULL AND at=?",
                                  (ABANDONED, event, revision, approved_at)).rowcount != 1:
             raise ValueError("pending evidence required")
+        if reviewer:
+            import getpass
+            db.execute("""CREATE TABLE IF NOT EXISTS reconciliation_actor(
+                event TEXT, revision TEXT, reviewer TEXT, account TEXT, PRIMARY KEY(event,revision))""")
+            db.execute("INSERT INTO reconciliation_actor VALUES (?,?,?,?)",
+                       (event, revision, reviewer, getpass.getuser()))
         db.execute("INSERT INTO reconciliation VALUES (?,?,?,?,?,?,NULL)",
                    (event, revision, datetime.now(UTC).isoformat(), reason, evidence, row[0]))
 
@@ -617,6 +623,10 @@ def main(argv=None):
     close = actions.add_parser("abandon-unverified")
     close.add_argument("event")
     close.add_argument("revision")
+    actions.add_parser("stats-retry").add_argument("--recompute", type=date.fromisoformat)
+    close.add_argument("--reviewer")
+    close.add_argument("--approved-sha256")
+    close.add_argument("--dry-run", action="store_true")
     close.add_argument("--reason", required=True)
     close.add_argument("--evidence", required=True)
     close.add_argument("--accept-duplicate-risk", action="store_true")
@@ -681,6 +691,24 @@ def main(argv=None):
         if not args.dry_run and not hmac.compare_digest(args.approved_sha256 or "", digest):
             raise ValueError("independent review digest required")
 
+    if args.action == "stats-retry":
+        if not args.state.exists():
+            print("[]")
+            return 0
+        mode = "rw" if args.recompute else "ro"
+        with closing(sqlite3.connect(args.state.resolve().as_uri() + "?mode=" + mode, uri=True)) as db, db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='stats_retry'").fetchone():
+                print("[]")
+                return 0
+            if args.recompute:
+                db.execute("BEGIN IMMEDIATE")
+                event = brief_event(args.recompute, "1300")
+                if not weekly_required(args.recompute, "1300") or not db.execute(
+                        "DELETE FROM stats_retry WHERE event=?", (event,)).rowcount:
+                    raise ValueError("no outstanding weekly statistics")
+                save_week(db, args.recompute, KST, UTC)
+            print(json.dumps([row[0] for row in db.execute("SELECT event FROM stats_retry")]))
+        return 0
     if args.action == "unresolved":
         rows = []
         if args.state.exists():
@@ -696,12 +724,32 @@ def main(argv=None):
         if len(current) != 1 or current[0]["status"] != "pending":
             raise ValueError("pending reservation required")
         at = current[0]["at"]
+        if not args.reviewer or not re.fullmatch(r"[\w.-]{2,64}", args.reviewer):
+            raise ValueError("reviewer required")
+        with closing(sqlite3.connect(args.state.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            evidence = db.execute("SELECT expected FROM delivery_evidence WHERE event=? AND revision=?",
+                                  (args.event, args.revision)).fetchone()
+            if not evidence:
+                raise ValueError("pending evidence required")
+            titles = [item.get("title") for item in json.loads(evidence[0]).get("embeds", [])]
+            events = []
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='editorial_events'").fetchone():
+                events = db.execute("SELECT event,summary FROM editorial_events WHERE delivery=? AND step=?",
+                                    (args.event, "card" if args.revision == "report" else args.revision)).fetchall()
+        digest = review_digest(args.action, args.event, args.revision, at, args.reviewer,
+                               args.reason, args.evidence, evidence[0])
+        print(json.dumps(dict(titles=titles, affected=events, reason=args.reason, evidence=args.evidence)))
+        if args.dry_run:
+            print(digest)
+            return 0
+        if publisher_mode() == "isolated" and not hmac.compare_digest(args.approved_sha256 or "", digest):
+            raise ValueError("independent review digest required")
         phrase = f"ACCEPT {args.event} {args.revision} {at}"
         if (not args.accept_duplicate_risk or not sys.stdin.isatty()
                 or input(f"Human review only. Duplicate risk. Type {phrase}: ") != phrase):
             raise ValueError("interactive approval required")
         with closing(sqlite3.connect(args.state.resolve().as_uri() + "?mode=rw", uri=True)) as db:
-            reconcile(db, args.event, args.revision, args.reason, args.evidence, approved_at=at)
+            reconcile(db, args.event, args.revision, args.reason, args.evidence, approved_at=at, reviewer=args.reviewer)
         return 0
     if args.action == "history":
         print(json.dumps(read_deliveries(args.state, args.event, args.pending)))
@@ -814,7 +862,11 @@ def run(argv=None):
         print(f"Discord rejected or failed request (HTTP {error.code})", file=sys.stderr)
         return 2
     except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, IndexError, EOFError) as error:
-        safe = ("scheduled period", "scheduled mobile", "invalid source observation", "collection window",
+        safe = ("missing coverage", "invalid coverage", "incorrect region, type or count",
+                "missing category evidence", "missing publication context", "mobile issue count mismatch",
+                "mobile events require evidence", "missing publication status", "reviewer required",
+                "independent review digest required", "at most two supplementary IT issues",
+                "IT coverage requires", "missing mobile event", "scheduled period", "scheduled mobile", "invalid source observation", "collection window",
                 "invalid briefing header", "missing or duplicate search", "invalid search result",
                 "missing critical", "invalid mobile", "use two or three sentences", "invalid briefing field",
                 "mobile header", "invalid event manifest", "briefing issue", "interactive approval")

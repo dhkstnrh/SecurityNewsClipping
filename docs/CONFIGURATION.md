@@ -45,3 +45,11 @@ python -B urgent_discord.py post EVENT REVISION card.json --claim CLAIM --candid
 
 - 새 호스트의 장부에서 이전·이후 `history`, `pending`, `timeline`을 비교한 뒤 한 호스트의 두 예약만 활성화한다. DB 이전을 생략하면 이전 발송은 자동으로 대조할 수 없다. 기존 Discord 및 Orca 이력을 확인해 마지막 전달 구간 이후부터 새 환경을 한 번만 재개한다. 과거 회차를 수동 실행하지 않는다. 장부 확인이 불가능할 때는 발송 재개를 유예한다.
 - 롤백할 때도 두 쪽을 일단 중지한다. 전환 중 성공·pending 데이터를 포함한 **최신 DB**를 이전 런타임으로 돌려 두고 이전 프롬프트·precheck를 복원한다. 이전 시점의 사본을 덮어쓰면 전환 중 전송한 메시지를 다시 보낼 수 있다. 새 호스트가 비활성인지 확인한 뒤 이전 예약을 켠다.
+
+## 조정과 롤백
+
+배포 전 두 예약과 작성자의 유휴 상태 및 다음 실행 여유를 확인하고 SQLite 온라인 백업과 코드·지침·스킬 백업을 남긴다. 동일 버전 전체를 반영한 뒤 격리 장부로 예약 예행 검사를 한다. `python -B urgent_discord.py unresolved`에서 미확정과 미검증 종결을 구분한다. ledger_unverified는 전달 성공이 아니다. 첨부 종결만으로 교체 점검을 막지는 않으며 사람이 경고를 검토한다. 구버전은 abandoned_unverified를 모를 수 있으므로 롤백 전 사건·버전·영수증과 이후 후속을 수동 대조한다. 새 발송이 있는 장부를 옛 백업으로 덮어쓰지 않는다.
+
+예약은 abandon-unverified를 실행하지 않는다. 수동 조정은 --reviewer와 --reason, --evidence를 지정하고 --dry-run으로 대상을 검토한다. isolated 모드에서 동일한 검토 입력의 --approved-sha256도 필요하다. 종결에는 --accept-duplicate-risk와 화면 확인이 필요하다. 계정과 검토자 기록, 터미널 및 해시는 사람 신원이나 독립성을 증명하지 못한다. OS 권한을 분리한다. 실제 비밀을 사유에 쓰지 않는다. 원본 재전송은 금지한다.
+
+`python -B urgent_discord.py stats-retry`로 통계 실패만 조회한다. 원인 수정 후 담당자가 --recompute YYYY-MM-DD로 대기 중인 금요일 통계만 복구한다. 전달을 반복하지 않는다.

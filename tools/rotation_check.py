@@ -22,7 +22,7 @@ def ledger_blockers(db, now):
         """SELECT 1 FROM briefing_payloads p JOIN deliveries c
            ON c.event=p.event AND c.revision='card' AND c.status='sent'
            WHERE NOT EXISTS (SELECT 1 FROM deliveries r WHERE r.event=p.event AND r.revision='report'
-                             AND r.status='sent' AND r.message_id IS NOT NULL) LIMIT 1"""
+                             AND ((r.status='sent' AND r.message_id IS NOT NULL) OR r.status='abandoned_unverified')) LIMIT 1"""
     ).fetchone():
         issues.append("unfinished_brief")
     if {"candidates", "review_attempts"} <= tables and db.execute(
@@ -54,6 +54,10 @@ def check(db, jobs, chats, bot_id, schedule_id, current, proposed, runs, now):
     if job.get("enabled") and (job.get("nextRunAt") or 0) <= (now + timedelta(minutes=30)).timestamp() * 1000:
         issues.append("next_run_too_close_or_unknown")
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    warnings = []
+    if "deliveries" in tables and db.execute(
+            "SELECT 1 FROM deliveries WHERE status='abandoned_unverified' LIMIT 1").fetchone():
+        warnings.append("ledger_unverified")
     counts = {}
     if "session_reviews" in tables:
         counts = dict(db.execute(
@@ -64,7 +68,7 @@ def check(db, jobs, chats, bot_id, schedule_id, current, proposed, runs, now):
     if reviews < 60 and failures < 2:
         issues.append("replacement_threshold_not_met")
     return {"schedule": schedule_id, "current": current, "proposed": proposed,
-            "reviews": reviews, "context_limits": failures, "issues": issues,
+            "reviews": reviews, "context_limits": failures, "issues": issues, "warnings": warnings,
             "operator_must_verify": ["both_writers_idle", "new_chat_exclusively_dedicated",
                                      "only_one_operator", "last_two_receipts_reviewed"]}
 

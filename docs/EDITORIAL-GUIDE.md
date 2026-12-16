@@ -36,7 +36,7 @@
 | 피해 규모 (3) | 확인 수치와 분모, 중요 서비스 중단 범위, 실제 유출 항목 | 상한·잠정 집계, 단일 사례의 전체 수치 추정 |
 | 연구 가치 (2) | 공개된 방법·측정·비교와 실무 방어 판단을 바꾸는 결과 | 홍보 자료, 재현 조건과 평가 범위 미공개 |
 
-각 항목의 `importance`에는 `level`과 `reason`을 쓴다. `high`는 가중치 두 배, `limited`는 한 배다. 확인된 부재는 `none`, 미확인은 `unknown`을 쓰며 둘 다 계산상 점수를 더하지 않는다. `rank card.json`은 점수 내림차순과 미확인 목록을 출력한다. 같은 점수거나 즉시 조치가 필요해 순서를 바꿀 때는 근거를 전문에 남긴다. 같은 회차 내 근거가 충분한 일반 패치·연구·정책도 검토한다. 속보는 별도의 긴급 기준을 충족해야 한다.
+각 항목의 `importance`에는 `level`과 `reason`을 쓴다. `high`는 가중치 두 배, `limited`는 한 배다. 확인된 부재는 `none`, 미확인은 `unknown`을 쓰며 둘 다 계산상 점수를 더하지 않는다. `rank PRIVATE/YYYY-MM-DD-0730/card.json`은 점수 내림차순과 미확인 목록을 출력한다. 같은 점수거나 즉시 조치가 필요해 순서를 바꿀 때는 근거를 전문에 남긴다. 같은 회차 내 근거가 충분한 일반 패치·연구·정책도 검토한다. 속보는 별도의 긴급 기준을 충족해야 한다.
 
 ## 실질 변경을 기록하기
 
@@ -63,10 +63,14 @@
 
 ## 정기판 분할 검토와 매체별 확인
 
-정기 수집은 기본 34개, Trending 주간 포함 35개다. daily_feeds.py --pages의 pages 전체를 읽고 150건 단위로 분할된 마지막 페이지까지 대조한다. MSRC 등 수집 원천의 parse_partial 또는 장애는 별도 누락으로 기록한다. Google 공식 RSS가 30일 넘게 정체되거나 실패하면 search_tasks에 추가된 공식 블로그 검색을 수행한다.
+정기 수집은 기본 34개, Trending 주간 포함 35개다. daily_feeds.py --pages --snapshot PRIVATE/YYYY-MM-DD-0730/run.json 의 pages 전체를 읽고 150건 단위로 분할된 마지막 페이지까지 대조한다. MSRC 등 수집 원천의 parse_partial 또는 장애는 부분 응답·실패로 기록하고 실제 누락과 구분한다. Google 공식 RSS가 30일 넘게 정체되거나 실패하면 search_tasks에 추가된 공식 블로그 검색을 수행한다.
 
 디지털데일리·지디넷코리아·연합뉴스·CISA 각각에 대해 search_tasks의 매체별 검색을 실제 수행한다. 검색 결과 표시 시각만으로 채택하지 않는다. 이용 가능한 공개 원문에서 발표 주체·시각·대상·변경 내용을 대조한다. 이용 조건이 제한하는 기사·사진·본문을 가져오거나 요약·재배포하지 않는다. 보도에 언급된 기관·기업의 별도 공식 발표를 직접 확인한 경우에만 그 발표를 근거로 작성한다. 확인하지 못하면 제외하고 수집 상태에 사유를 남긴다. 403은 재요청하거나 우회하지 않는다.
 
 전문 맨 끝 수집 상태에 매체마다 한 줄씩 `- 매체명 · 결과 · 근거 또는 사유`를 쓴다. 디지털데일리, 지디넷코리아, 연합뉴스, CISA 네 이름을 정확히 쓴다. 결과는 확인(독립 공식 발표의 설명형 직접 HTTPS 링크 필수), 없음(검색했으나 회차 내 적격 발표 없음), 제한(권리·접근 제약), 실패(검색 불가·원문 대조 실패) 중 하나다. 추가 검색과 피드 장애도 별도 줄로 기록한다. 검색하지 못한 경우 없음으로 쓰지 않는다. 예약 원고는 --scheduled --dry-run으로 기록을 검사한다.
 
-정기 마감 전에는 수집하지 않는다. 회차 전용 비공개 경로에 --pages --snapshot run.json으로 저장하고 모든 index의 JSONL 행과 총수를 확인한다. 후보 전체는 같은 file의 0부터 시작하는 행 번호로 조회한다. review_pages는 별도 확인한다. coverage_unknown, backfill_limited, late_overlap_verify, near_limit, limit을 대조하고 불확실 범위는 검색 보완한다. 실패·부분 출처 키를 모두 수집 상태에 쓴다. 원문 미확인 5회 전환 후보도 중복·원문 검증 후에만 채택한다. Critical은 최대 3개까지 우선하고 초과분은 전문에 남긴다. 카드와 전문에 같은 회차 제목·기간을 쓰고 README의 정기판 검토 절차대로 python -B -m src.checkpoints draft.json run.json card.json을 실행한다. 이 card.json으로 --scheduled --dry-run 검증 후 같은 파일만 사용한다. 검토가 끝나면 python -B -m src.checkpoints --cleanup run.json으로 해당 페이지만 정리한다. 예약에서는 abandon-unverified를 실행하지 않으며 pending·abandoned_unverified 원본은 재전송하지 않는다.
+정기 마감 전에는 수집하지 않는다. 회차 전용 비공개 경로에 --pages --snapshot PRIVATE/YYYY-MM-DD-0730/run.json으로 저장하고 모든 index의 JSONL 행과 총수를 확인한다. 후보 전체는 같은 file의 0부터 시작하는 행 번호로 조회한다. review_pages는 별도 확인한다. coverage_unknown, backfill_limited, late_overlap_verify, near_limit, limit을 대조하고 불확실 범위는 검색 보완한다. 실패·부분 출처 키를 모두 수집 상태에 쓴다. 원문 미확인 5회 전환 후보도 중복·원문 검증 후에만 채택한다. Critical은 최대 3개까지 우선하고 초과분은 전문에 남긴다. 카드와 전문에 같은 회차 제목·기간을 쓰고 README의 정기판 검토 절차대로 python -B -m src.checkpoints PRIVATE/YYYY-MM-DD-0730/draft.json PRIVATE/YYYY-MM-DD-0730/run.json PRIVATE/YYYY-MM-DD-0730/card.json을 실행한다. 이 PRIVATE/YYYY-MM-DD-0730/card.json으로 --scheduled --dry-run 검증 후 같은 파일만 사용한다. 검토가 끝나면 python -B -m src.checkpoints --cleanup PRIVATE/YYYY-MM-DD-0730/run.json으로 해당 페이지만 정리한다. 예약에서는 abandon-unverified를 실행하지 않으며 pending·abandoned_unverified 원본은 재전송하지 않는다.
+
+회차 파일은 예시의 PRIVATE/YYYY-MM-DD-0730 부분을 새 비공개 절대 경로로 바꾸고 경로를 인용한다. 오후는 폴더 이름과 슬롯 모두 1300으로 바꾼다. 충돌하면 이전 결과를 덮어쓰지 말고 이력부터 확인한다. 같은 수집의 카드 초안만 수정하는 경우 기존 run.json을 재사용하고 새 출력 이름을 쓴다. 수집과 발송을 자동 반복하지 않는다.
+
+예약 카드 설명과 전문 셋째 줄의 기간 첫머리는 같은 날이면 `07:30~13:00 KST`, 날짜가 다르면 `YYYY-MM-DD 13:00~YYYY-MM-DD 07:30 KST` 형식으로 실제 start·cutoff를 쓴다. 전문 마지막 ## 수집 상태에 모든 coverage_unknown 출처별로 한 줄씩 `- 범위 미확인 · 출처키 · 미확인 · 구체적 사유`를 쓴다. github-trending과 github-trending-weekly는 `- 날짜 없음 · 출처키 · 미확인 · 출시일 대조 결과`로 구분한다. 결과는 검색 확인, 미확인, 제한, 실패 중 실제 수행에 맞춰 쓴다. 확인하지 못한 범위를 실제 기사 누락으로 단정하지 않는다. review_pages는 완료 회차 최대 네 번까지만 표시한다. 보류 건수와 확인 결과를 검토한다.

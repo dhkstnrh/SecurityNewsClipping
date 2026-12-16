@@ -89,6 +89,13 @@ class ScheduleOperationsTest(unittest.TestCase):
             db.execute(discord.DELIVERY_SCHEMA)
             db.execute("INSERT INTO deliveries VALUES ('event', 'v1', 'pending', ?, NULL)", (NOW.isoformat(),))
             self.assertIn("unconfirmed_delivery", assess()["issues"])
+            db.execute(discord.BRIEF_SCHEMA)
+            db.execute("INSERT INTO briefing_payloads VALUES ('daily:fixture','{}','example')")
+            db.execute("INSERT INTO deliveries VALUES ('daily:fixture','card','sent','date','known')")
+            self.assertIn("unfinished_brief", assess()["issues"])
+            db.execute("INSERT INTO deliveries VALUES ('daily:fixture','report','abandoned_unverified','date',NULL)")
+            self.assertNotIn("unfinished_brief", assess()["issues"])
+            self.assertIn("ledger_unverified", assess()["warnings"])
             jobs.append({**job(NAMES[1]), "id": "other"})
             self.assertIn("chat_shared_with_another_schedule", assess()["issues"])
 

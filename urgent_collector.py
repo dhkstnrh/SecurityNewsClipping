@@ -191,7 +191,8 @@ def make_item(source, source_id, kind, url, title, details, published, updated, 
         return None
     cves = sorted(set(CVE.findall(f"{source_id} {title} {details}".upper())))
     text = title + " " + details
-    large_privacy_incident = (PRIVACY_IMPACT.search(title) or re.search(r"계정.{0,12}(?:유출|탈취|노출)", title)) and any(
+    large_privacy_incident = (PRIVACY_IMPACT.search(title) or "계정" in title) and re.search(
+        r"유출|탈취|노출", title) and any(
         match[2] is not None or int(match[1].replace(",", "")) >= 10_000
         for match in IMPACT_COUNT.finditer(title)
     )
@@ -584,6 +585,8 @@ def fetch(source, now, details=False, telemetry=None, deadline=None, *, daily=Fa
             stats["partial"] = stats.get("partial", 0) + len(items) - MAX_ITEMS
             del items[MAX_ITEMS:]
         if daily and len(items) < stats["parsed"]:
+            if items and not stats.get("partial"):
+                stats["row_warning"] = True
             stats["partial"] = stats.get("partial", 0) + stats["parsed"] - len(items)
             if not items:
                 raise ValueError("feed has no usable entries")
@@ -733,7 +736,10 @@ def source_health(db, telemetry, now):
             old = db.execute("SELECT success, latest, streak, status FROM source_health WHERE source = ?",
                              (source,)).fetchone()
             success, latest, streak, previous = old or (None, None, 0, None)
-            if stats.get("limit") in {"bytes", "rows", "matches"}:
+            if stats.get("limit") == "bytes":
+                streak += 1
+                status = "long_outage" if streak >= 6 else "byte_limit"
+            elif stats.get("limit") in {"rows", "matches"}:
                 status, streak = "limited", 0
             elif stats.get("error"):
                 streak += 1

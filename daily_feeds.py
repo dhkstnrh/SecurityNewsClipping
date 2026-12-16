@@ -112,12 +112,14 @@ def collect(path, day, slot, now, *, weekly=False, pages=False):
     if now < cutoff:
         raise ValueError("collection before cutoff")
     end = cutoff
-    checks, review = prior_checks(path, cutoff)
+    counts = {"display_limit": 0, "age_limit": 0}
+    checks, review = prior_checks(path, cutoff, counts=counts)
 
     def floor(source):
+        overlap = timedelta(days=1) if source in {"kakao-tech", "gcp"} else OVERLAP
         if not checks and window["window_basis"] == "24h_fallback":
             return start
-        return min(start, max(end - BACKFILL, min(start, checks.get(source, start)) - OVERLAP))
+        return min(start, max(end - BACKFILL, min(start, checks.get(source, start)) - overlap))
     if end <= start:
         raise ValueError("collection window has not started")
     sources, articles = {}, []
@@ -162,7 +164,9 @@ def collect(path, day, slot, now, *, weekly=False, pages=False):
             "oldest": oldest.isoformat() if oldest else None,
             "review_from": lower.isoformat(),
             "backfill_limited": checks.get(source, start) < lower,
-            "coverage_unknown": status != "ok" or not oldest or oldest > lower,
+            "coverage_unknown": status != "ok" or not oldest or oldest > lower or checks.get(source, start) < lower,
+            "row_warning": bool(stats.get("row_warning")) and status == "partial" and not stats.get("limit")
+                           and not stats.get("error"),
             "limit": stats.get("limit"), "near_limit": stats.get("near_limit", False),
             "order_steps": {k: stats.get(k, 0) for k in ("asc", "desc", "ties")} if source == "msrc" else None,
             "bytes": stats.get("bytes"), "api_pages": stats.get("pages"),
@@ -186,7 +190,14 @@ def collect(path, day, slot, now, *, weekly=False, pages=False):
               "search_tasks": search_tasks(sources, start, end), "eligible_count": len(articles)}
     result["collection"] = {"start": start.isoformat(), "cutoff": cutoff.isoformat(),
                             "sources": {key: [row["status"], row["checked_at"]] for key, row in sources.items()}}
+    data = result["collection"]
+    data["coverage"] = {key: [row["coverage_unknown"], row["oldest"], row["review_from"], row["row_warning"]]
+                        for key, row in sources.items()}
+    data["reviews"] = [item["id"] for item in review[:500]]
     result["review_queue"] = [{"title": r["title"], "url": r["url"]} for r in review[:50]]
+    result["review_limits"] = counts
+    result["review_waiting"] = max(0, len(review) - 500)
+    review = review[:500]
     result["review_count"] = len(review)
     if pages and review:
         result["review_pages"] = write_pages([dict(r, window_status="daily_review", eligible_at=None) for r in review])
@@ -208,7 +219,10 @@ def collect(path, day, slot, now, *, weekly=False, pages=False):
         result["warning"] = "Output truncated. Collect with --pages for the complete snapshot."
     result["articles"] = bounded
     for key, row in sources.items():
-        result["collection"]["sources"][key][0] = row["status"]
+        data["sources"][key][0] = row["status"]
+        if row["omitted"]:
+            data["coverage"][key][0] = True
+            data["coverage"][key][3] = False
     return result
 
 
@@ -223,13 +237,22 @@ def main():
     parser.add_argument("date", type=date.fromisoformat)
     parser.add_argument("slot", choices=["0730", "1300"])
     args = parser.parse_args()
+    from contextlib import nullcontext
+    from src.checkpoints import cleanup
+    result = None
     try:
-        result = collect(args.state, args.date, args.slot, datetime.now(UTC), weekly=args.weekly, pages=args.pages)
+        if args.snapshot:
+            args.snapshot.parent.mkdir(parents=True, exist_ok=True)
+        with (args.snapshot.open("x", encoding="utf8") if args.snapshot else nullcontext()) as stream:
+            result = collect(args.state, args.date, args.slot, datetime.now(UTC), weekly=args.weekly, pages=args.pages)
+            if stream:
+                json.dump(result, stream, ensure_ascii=False)
+    except FileExistsError:
+        parser.error("snapshot already exists; choose a fresh private slot directory")
     except (ValueError, OSError) as error:
+        if result:
+            cleanup(result)
         parser.error(str(error))
-    if args.snapshot:
-        with args.snapshot.open("x", encoding="utf8") as stream:
-            json.dump(result, stream, ensure_ascii=False)
     print(json.dumps(result, ensure_ascii=True))
     return 2 if any(row["status"] != "ok" for row in result["sources"].values()) else 0
 

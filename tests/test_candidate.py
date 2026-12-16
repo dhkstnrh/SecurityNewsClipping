@@ -140,7 +140,7 @@ class Candidate(unittest.TestCase):
             send.preview_status(self.state, entries)
         with patch("sys.stdin.isatty", return_value=False):
             self.assertEqual(send.run(["--state", str(self.state), "abandon-unverified", SLOT, "card",
-                                      "--reason", "reviewed", "--evidence", "case-1234", "--accept-duplicate-risk"]), 2)
+                                      "--reviewer", "fixture", "--reason", "reviewed", "--evidence", "case-1234", "--accept-duplicate-risk"]), 2)
         with self.assertRaises(ValueError):
             send.reconcile(self.db, SLOT, "card", "unresolved", "case-1234", approved_at="outdated")
         send.reconcile(self.db, SLOT, "card", "unresolved", "case-1234", approved_at="date")
@@ -260,3 +260,99 @@ class Candidate(unittest.TestCase):
             checkpoints.stage(self.db, SLOT, self.card["collection"])
         self.assertEqual(before, self.db.execute("SELECT * FROM deliveries").fetchall())
         self.assertFalse(checkpoints.prior_checks(self.state, NOW + timedelta(days=1))[0])
+
+    def test_snapshot_collision_and_two_slots(self):
+        import sys
+        import io
+        from contextlib import redirect_stdout, redirect_stderr
+        with patch.object(daily, "scan_feeds", return_value={}) as scan, \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            for slot in ("0730", "1300"):
+                path = self.state.parent / ("2020-12-15-" + slot) / "run.json"
+                with patch.object(sys, "argv", ["daily", "2020-12-15", slot, "--state", str(self.state),
+                                               "--pages", "--snapshot", str(path)]):
+                    self.assertEqual(daily.main(), 0)
+                    before = path.read_bytes()
+                    with self.assertRaises(SystemExit):
+                        daily.main()
+                    self.assertEqual(before, path.read_bytes())
+            self.assertEqual(scan.call_count, 2)
+
+    def test_unknown_coverage_requires_footer_and_persists(self):
+        window = editorial.briefing_window(self.state, NOW.date(), "1300")
+        checkpoints.validate(self.card, self.report, window, NOW + timedelta(minutes=1))
+        for key in ("범위 미확인 · securityweek", "날짜 없음 · github-trending"):
+            with self.assertRaisesRegex(ValueError, "missing coverage"):
+                checkpoints.validate(self.card, self.report.replace(key, ""), window, NOW + timedelta(minutes=1))
+        checkpoints.stage(self.db, SLOT, self.card["collection"], self.report.encode())
+        record = self.db.execute("SELECT unknown,oldest,explanation FROM source_coverage WHERE source='securityweek'").fetchone()
+        self.assertEqual(record[0], 1)
+        self.assertTrue(record[1])
+        self.assertIn("검색 확인", record[2])
+
+    def test_date_overlap_and_partial_progress(self):
+        data = self.card["collection"]
+        data["sources"]["msrc"][0] = "partial"
+        data["coverage"]["msrc"][3] = True
+        self.db.executemany("INSERT INTO deliveries VALUES (?,?,?, ?,?)",
+                            [(SLOT, step, "sent", "date", step) for step in ("card", "report")])
+        checkpoints.stage(self.db, SLOT, data)
+        checkpoints.complete(self.db, SLOT, NOW)
+        self.db.commit()
+        next_day = NOW + timedelta(days=1)
+        self.assertEqual(checkpoints.prior_checks(self.state, next_day)[0]["msrc"], NOW)
+        def batch(name):
+            return ([dict(source=name, url=name, published=NOW.replace(hour=0).isoformat(), updated=None)], {})
+        with patch.object(daily, "scan_feeds", return_value={k: batch(k) for k in ("msrc", "kakao-tech", "gcp")}):
+            result = daily.collect(self.state, next_day.date(), "1300", next_day)
+        self.assertEqual({row["source"] for row in result["articles"]}, {"kakao-tech", "gcp"})
+
+    def test_review_display_cap_and_byte_outage(self):
+        with closing(feeds.connect(self.state)) as db:
+            row = {"id": "a" * 64}
+            db.execute("INSERT INTO candidates VALUES (?,?,?,?,'daily_review')",
+                       (row["id"], "k", NOW.isoformat(), json.dumps(row)))
+            for i in range(4):
+                event = str(i)
+                data = dict(self.card["collection"], reviews=[row["id"]])
+                checkpoints.stage(db, event, data)
+                db.executemany("INSERT INTO deliveries VALUES (?,?,?, ?,?)",
+                               [(event, step, "sent", "date", step) for step in ("card", "report")])
+                checkpoints.complete(db, event, NOW)
+                db.commit()
+                self.assertEqual(len(checkpoints.prior_checks(self.state, NOW)[1]), int(i < 3))
+            counts = {}
+            checkpoints.prior_checks(self.state, NOW, counts=counts)
+            self.assertEqual(counts["display_limit"], 1)
+            for i in range(6):
+                feeds.source_health(db, {"msrc": {"limit": "bytes", "error": "ValueError"}}, NOW)
+            self.assertEqual(db.execute("SELECT status FROM source_health").fetchone()[0], "long_outage")
+
+    def test_retry_stats_and_privacy_false_positive(self):
+        self.assertIsNone(feeds.make_item("boannews", "fixture", "news", "https://www.boannews.com/test",
+                                        "개인정보보호 인증 기업 2만 개 돌파", "", NOW, None, NOW))
+        with self.db:
+            self.db.execute("CREATE TABLE stats_retry(event TEXT PRIMARY KEY)")
+            self.db.execute("INSERT INTO stats_retry VALUES (?)", (SLOT,))
+        self.assertEqual(send.run(["--state", str(self.state), "stats-retry", "--recompute", "2026-12-11"]), 0)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM weekly_quality").fetchone()[0], 1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM stats_retry").fetchone()[0], 0)
+
+    def test_isolated_reconciliation_needs_review_digest_and_identity(self):
+        import io
+        import os
+        from contextlib import redirect_stdout
+        with self.db:
+            self.db.execute("INSERT INTO deliveries VALUES (?, 'card','pending','date',NULL)", (SLOT,))
+            self.db.execute("INSERT INTO delivery_evidence VALUES (?, 'card','{}')", (SLOT,))
+        args = ["--state", str(self.state), "abandon-unverified", SLOT, "card", "--reviewer", "fixture",
+                "--reason", "illustration", "--evidence", "case-1234", "--accept-duplicate-risk"]
+        with patch.dict(os.environ, {"SECURITY_NEWS_PUBLISHER_MODE": "isolated"}), \
+                patch("sys.stdin.isatty", return_value=True), \
+                patch("builtins.input", return_value=f"ACCEPT {SLOT} card date"), \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(send.run(args), 2)
+            self.assertEqual(send.run(args + ["--dry-run"]), 0)
+            digest = output.getvalue().splitlines()[-1]
+            self.assertEqual(send.run(args + ["--approved-sha256", digest]), 0)
+        self.assertEqual(self.db.execute("SELECT reviewer FROM reconciliation_actor").fetchone()[0], "fixture")

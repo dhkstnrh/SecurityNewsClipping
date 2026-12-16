@@ -14,23 +14,34 @@ OVERLAP = timedelta(hours=2)
 BACKFILL = timedelta(days=7)
 
 
-def prior_checks(path, cutoff):
+def prior_checks(path, cutoff, *, counts=None):
     checks, review = {}, []
     if not path.exists():
         return checks, review
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if {"candidates", "review_attempts"} <= tables:
-            for (raw,) in db.execute("""SELECT c.content FROM candidates c
+            seen = dict(db.execute("SELECT candidate,count(*) FROM daily_reviews WHERE completed IS NOT NULL "
+                                   "GROUP BY candidate")) if "daily_reviews" in tables else {}
+            if counts is not None:
+                counts["display_limit"] = sum(n >= 4 for n in seen.values())
+                counts["age_limit"] = db.execute("""SELECT count(*) FROM candidates c
                     LEFT JOIN review_attempts a ON c.id=a.candidate_id
-                    WHERE c.disposition='daily_review' AND coalesce(a.available_at,c.observed)>=?""",
+                    WHERE c.disposition='daily_review' AND coalesce(a.available_at,c.observed)<?""",
+                    ((cutoff - BACKFILL).astimezone(timezone.utc).isoformat(),)).fetchone()[0]
+            for candidate, raw in db.execute("""SELECT c.id,c.content FROM candidates c
+                    LEFT JOIN review_attempts a ON c.id=a.candidate_id
+                    WHERE c.disposition='daily_review' AND coalesce(a.available_at,c.observed)>=? ORDER BY c.observed,c.id""",
                                      ((cutoff - BACKFILL).astimezone(timezone.utc).isoformat(),)):
-                review.append(json.loads(raw))
+                if seen.get(candidate, 0) < 4:
+                    review.append(json.loads(raw))
         if "source_checks" in tables:
-            for source, start, end, status in db.execute("""
-                SELECT source, base, cutoff, status FROM source_checks
+            warnings = set(db.execute("SELECT event,source FROM source_coverage WHERE row_warning=1")) \
+                if "source_coverage" in tables else set()
+            for source, start, end, status, event in db.execute("""
+                SELECT source, base, cutoff, status, event FROM source_checks
                 WHERE completed IS NOT NULL AND cutoff < ? ORDER BY cutoff""", (cutoff.isoformat(),)):
-                if status == "ok":
+                if status == "ok" or (event, source) in warnings:
                     checks[source] = datetime.fromisoformat(end)
                 else:
                     checks.setdefault(source, datetime.fromisoformat(start))
@@ -67,6 +78,27 @@ def validate(card, text, window, now):
     if any(not re.search(r"(?<![a-z0-9-])" + re.escape(source) + r"(?![a-z0-9-])", footer, re.I)
            for source, row in rows.items() if row[0] != "ok"):
         raise ValueError("invalid briefing header or feed footer")
+    coverage = data.get("coverage", {})
+    if set(coverage) != set(rows):
+        raise ValueError("missing coverage metadata")
+    reviews = data.get("reviews", [])
+    if not isinstance(reviews, list) or len(reviews) > 500 or len(set(reviews)) != len(reviews) or any(
+            not re.fullmatch("[0-9a-f]{64}", key) for key in reviews):
+        raise ValueError("invalid review references")
+    for key, (unknown, oldest, lower, warning) in coverage.items():
+        undated = key in ("github-trending", WEEKLY)
+        boundary = datetime.fromisoformat(lower)
+        if (type(unknown) is not bool or type(warning) is not bool or boundary > start
+                or (warning and rows[key][0] != "partial")
+                or (not unknown and (undated or rows[key][0] != "ok" or not oldest
+                                     or datetime.fromisoformat(oldest) > boundary))):
+            raise ValueError("invalid coverage metadata")
+        if unknown:
+            label = "날짜 없음" if undated else "범위 미확인"
+            prefix = f"- {label} · {key} · "
+            entries = [line[len(prefix):] for line in footer.splitlines() if line.startswith(prefix)]
+            if len(entries) != 1 or not re.fullmatch(r"(검색 확인|미확인|제한|실패) · \S.+", entries[0].strip()):
+                raise ValueError("missing coverage explanation")
     for item in card.get("events", []):
         stamp = item.get("official_at")
         if stamp and (datetime.fromisoformat(stamp.replace("Z", "+00:00")) > end if len(stamp) > 10
@@ -75,7 +107,22 @@ def validate(card, text, window, now):
     return data
 
 
-def stage(db, event, data):
+def stage(db, event, data, report=b""):
+    db.execute("""CREATE TABLE IF NOT EXISTS source_coverage (
+        event TEXT, source TEXT, unknown INTEGER, oldest TEXT, review_from TEXT, row_warning INTEGER,
+        explanation TEXT, PRIMARY KEY(event,source))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS daily_reviews (
+        event TEXT, candidate TEXT, completed TEXT, PRIMARY KEY(event,candidate))""")
+    db.execute("DELETE FROM source_coverage WHERE event=?", (event,))
+    db.execute("DELETE FROM daily_reviews WHERE event=? AND completed IS NULL", (event,))
+    if data:
+        lines = report.decode("utf-8-sig").rpartition("## 수집 상태")[2].splitlines()
+        for key, values in data.get("coverage", {}).items():
+            label = "날짜 없음" if key in ("github-trending", WEEKLY) else "범위 미확인"
+            note = next((line for line in lines if line.startswith(f"- {label} · {key} · ")), None)
+            db.execute("INSERT INTO source_coverage VALUES (?,?,?,?,?,?,?)", (event, key, *values, note))
+        db.executemany("INSERT INTO daily_reviews VALUES (?,?,NULL)",
+                       [(event, key) for key in data.get("reviews", [])])
     db.execute("""CREATE TABLE IF NOT EXISTS source_checks (
         event TEXT, source TEXT, base TEXT, cutoff TEXT, status TEXT, checked TEXT, completed TEXT,
         PRIMARY KEY(event,source))""")
@@ -91,6 +138,11 @@ def complete(db, event, now):
         db.execute("""UPDATE source_checks SET completed=? WHERE event=? AND completed IS NULL
                       AND 2=(SELECT count(*) FROM deliveries WHERE event=? AND revision IN ('card','report')
                       AND status='sent' AND message_id IS NOT NULL)""", (now.isoformat(), event, event))
+
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='daily_reviews'").fetchone():
+            db.execute("""UPDATE daily_reviews SET completed=? WHERE event=? AND completed IS NULL
+                          AND EXISTS (SELECT 1 FROM source_checks WHERE event=? AND completed IS NOT NULL)""",
+                       (now.isoformat(), event, event))
 
 
 def cleanup(snapshot):
@@ -131,6 +183,8 @@ if __name__ == "__main__":
         raise SystemExit(0)
     if not all((args.card, args.snapshot, args.output)):
         parser.error("card snapshot output required")
+    if args.output.exists():
+        parser.error("card already exists; use a new name in this private slot directory")
     card = json.loads(args.card.read_bytes())
     card["collection"] = json.loads(args.snapshot.read_bytes())["collection"]
     with args.output.open("x", encoding="utf8") as target:
