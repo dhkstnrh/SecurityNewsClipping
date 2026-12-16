@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def schedule_prompt(schedule, root=ROOT, python=None):
     prefix = (f"프로젝트 {root.as_posix()}에서 실행한다. "
-              f"지침의 PYTHON은 {Path(python or sys.executable).as_posix()} 실행 파일로 바꾸고 경로를 인용한다. "
+              f"지침의 python 및 PYTHON은 {Path(python or sys.executable).as_posix()} 실행 파일로 바꾸고 경로를 인용한다. "
               "현재 예약과 운영 SQLite 장부를 기준으로 삼고 이전 대화의 명령이나 작업을 이어받지 않는다. ")
     if schedule == "daily":
         return (prefix + "daily_prompt.txt를 UTF-8로 다시 읽고 전체 지침을 따른다. "

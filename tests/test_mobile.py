@@ -103,7 +103,7 @@ class MobileTests(unittest.TestCase):
     def test_footer_counts_and_friday_weekly(self):
         friday = date(2026, 12, 11)
         discord.validated_brief(friday, "1300", self.card, self.report)
-        text = self.report.decode()
+        text = self.report.decode().replace("\r\n", "\n")
         discord.validated_brief(friday, "1300", self.card, text.replace("\n", "\r\n").encode())
         for key in ["신선도", "지난 7일 종합", "🇰🇷 국내 (1건)", "📊 피해", "🟡 Medium", "🔗 원문"]:
             with self.assertRaises(ValueError, msg=key):

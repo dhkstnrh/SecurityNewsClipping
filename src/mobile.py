@@ -67,6 +67,10 @@ def render(card):
     fields = []
     security_count = sum(item.get("topic") != "it" for item in items.values())
     grades = []
+    critical = {key for key, item in items.items() if item.get("immediate_action")}
+    shown = {field["event"].lower() for field in card["fields"]}
+    if len(shown & critical) < min(3, len(critical)):
+        raise ValueError("missing critical highlight")
     for index, field in enumerate(card["fields"], 1):
         item = items.get(field["event"].lower())
         if not item:
@@ -142,6 +146,13 @@ def validate_mobile_report(card, text):
             raise ValueError("incorrect region, type or count")
         issue = re.split(r"(?m)^#{2,3} ", section)[0]
         lines = issue.splitlines()
+        issued = item.get("official_at", "")
+        if issued:
+            from datetime import datetime, timezone, timedelta
+            day = (datetime.fromisoformat(issued.replace("Z", "+00:00")).astimezone(
+                timezone(timedelta(hours=9))).date().isoformat() if len(issued) > 10 else issued)
+            if len(lines) < 2 or not lines[1].startswith("> " + day + " "):
+                raise ValueError("scheduled period conflict")
         if (len(lines) < 3 or not re.match(r"> \d{4}-\d{2}-\d{2} .+", lines[1])
                 or not lines[1].endswith(" · " + badge(item)) or "🔍 개요" not in issue or "🔗 원문" not in issue
                 or not direct_link(issue.split("🔗 원문", 1)[1])):

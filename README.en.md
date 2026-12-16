@@ -46,11 +46,11 @@ Append `--scan` for counts only or `--preview` to show titles. Source errors and
 
 ## Briefing inputs and editorial decisions
 
-Run `python -B daily_feeds.py YYYY-MM-DD 0730 --pages` (or `1300`) for the briefing's feed candidates, collection window, and freshness across the security and IT feeds. The assistant supplements the feed with web research and verifies original sources. Cards record evidence for exploitation, Korean impact, damage, and research value, plus material changes to an event. Use `urgent_discord.py rank` to inspect scores and unknowns, or `timeline --scope event --event EVENT` for the full event record. [Editorial guide](docs/EDITORIAL-GUIDE.md)
+Run `python -B daily_feeds.py YYYY-MM-DD 0730 --pages --snapshot run.json` (or `1300`) for the briefing's feed candidates, collection window, and freshness across the security and IT feeds. The assistant supplements the feed with web research and verifies original sources. Cards record evidence for exploitation, Korean impact, damage, and research value, plus material changes to an event. Use `urgent_discord.py rank` to inspect scores and unknowns, or `timeline --scope event --event EVENT` for the full event record. [Editorial guide](docs/EDITORIAL-GUIDE.md)
 
 Daily briefings use 34 feeds including GeekNews and daily GitHub Trending. Add `--weekly` for the weekly list. Keep the full security selection and prioritize security in the three card slots. Append one or two major IT changes only when the original announcement establishes a material change and user impact. Omit that section otherwise. Seven-day topic shares are observational. Urgent alerts remain security-only.
 
-Read every JSON file listed in pages (up to 150 rows each), reconcile the counts against eligible_count and remove the temporary files after review. The default inline output flags truncation at 2 MiB. Daily sources include Google Security and Kakao Tech. Editors record individual search outcomes and access restrictions. [Source policy](docs/SOURCES.md)
+Read every JSONL index listed in pages (up to 150 rows each), reconcile the counts against eligible_count and remove the temporary files after review. The default inline output flags truncation at 2 MiB. Daily sources include Google Security and Kakao Tech. Editors record individual search outcomes and access restrictions. [Source policy](docs/SOURCES.md)
 
 ## Chat management
 
@@ -84,3 +84,11 @@ Before publishing, stage the changes and run `python -B package_release.py relea
 ## License
 
 The code is released under the [MIT license](LICENSE). External articles and feeds are subject to their publishers' terms.
+
+## Collection and delivery review
+
+After cutoff, use a fresh private path for `python -B daily_feeds.py YYYY-MM-DD 0730 --pages --snapshot run.json` (or 1300). Read every JSONL index and use its zero-based row number in the corresponding full JSON file. Check page totals, including review_pages separately. Use `timeline --brief` for triage and full event history for decisions. An ok feed can still have unknown coverage. Check late arrivals and failed sources against primary publications. Daily overlap is two hours with up to seven days of additional catch-up. Only two verified receipts advance collection checkpoints.
+
+Use `python -B -m src.checkpoints draft.json run.json card.json` before scheduled validation. Both headers must match the KST date, slot and interval. Include failed and partial source keys in the footer. Test with `python -B urgent_discord.py brief YYYY-MM-DD 0730 card.json report.md --scheduled --dry-run`. After review, remove only this run's page files with `python -B -m src.checkpoints --cleanup run.json`.
+
+Inspect `urgent_discord.py unresolved` and verify receipts with confirm. Only a human operator may close an unverified reservation with `abandon-unverified`, evidence, a reason, explicit acceptance of duplicate risk and interactive approval. Restrict terminal access separately. Never retry the original. A new material follow-up may proceed and a verified late receipt can still be linked. Preserve the four reusable chats, existing alert rules and manual review thresholds.

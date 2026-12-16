@@ -32,7 +32,10 @@ def original_link(text):
     for label, url in LINK.findall(text):
         parsed = urlsplit(url)
         host = (parsed.hostname or "").rstrip(".").lower()
-        if host in {"news.hada.io", "feeds.feedburner.com"}:
+        if any(host == domain or host.endswith("." + domain) for domain in (
+            "news.hada.io", "feeds.feedburner.com", "etnews.com", "arstechnica.com", "zdnet.co.kr",
+            "ddaily.co.kr", "yna.co.kr", "boannews.com", "dailysecu.com", "bleepingcomputer.com",
+            "securityweek.com", "thehackernews.com")):
             continue
         if host in {"github.com", "www.github.com"} and (
             parsed.path.startswith("/trending") or len(parsed.path.strip("/").split("/")) <= 2
@@ -180,7 +183,7 @@ class EventConflict(ValueError):
 
 ACTIVE_ALIAS = """SELECT a.event FROM editorial_event_aliases a JOIN deliveries d
     ON (a.delivery, a.step) = (d.event, d.revision)
-    WHERE a.alias = ? AND d.status IN ('sent', 'pending')"""
+    WHERE a.alias = ? AND d.status IN ('sent', 'pending', 'abandoned_unverified')"""
 
 
 def verify_status(db, entries):
@@ -194,6 +197,7 @@ def verify_status(db, entries):
         if bool(rows) != (status != "new") or (mode == "correction" and not rows):
             raise EventConflict("publication status conflicts with history")
         if status == "resolved":
+            rows = [row for row in rows if row["status"] == "sent"]
             changes = [change for row in sorted(rows, key=lambda row: row["at"])
                        for change in row.get("changes", []) if change["field"] == "remediation"]
             if not changes or not any(change["field"] == "remediation"
@@ -238,6 +242,17 @@ def reserve(db, delivery, step, entries):
         if pending:
             raise EventConflict("event delivery requires reconciliation")
         if mode != "digest":
+            unverified = set()
+            uncertain = False
+            for (data,) in db.execute("""SELECT a.data FROM editorial_assessments a JOIN deliveries d
+                    ON (a.delivery,a.step)=(d.event,d.revision)
+                    WHERE a.event=? AND d.status='abandoned_unverified'""", (event,)):
+                uncertain = True
+                unverified.update((fact_field(c["field"]), fact_value(c["after"]))
+                                  for c in json.loads(data).get("changes", []))
+            if uncertain and not any((fact_field(c["field"]), fact_value(c["after"])) not in unverified
+                                     for c in metadata.get("changes", [])):
+                raise EventConflict("unverified delivery requires a new fact")
             duplicate = db.execute("""SELECT 1 FROM editorial_events e JOIN deliveries d
                 ON (e.delivery, e.step) = (d.event, d.revision)
                 WHERE e.event = ? AND e.revision = ? AND e.mode <> 'digest'
@@ -294,7 +309,7 @@ def timeline(db, now, *, scope="official", event=None):
             OR (length(t.official_at) = 10 AND t.official_at BETWEEN ? AND ?))""",
         "legacy": "d.status = 'sent' AND t.official_at IS NULL",
         "pending": "d.status = 'pending'",
-        "event": "d.status IN ('sent', 'pending') AND coalesce(e.mode, '') <> 'digest'",
+        "event": "d.status IN ('sent', 'pending', 'abandoned_unverified') AND coalesce(e.mode, '') <> 'digest'",
     }
     now = now.astimezone(timezone.utc)
     floor = now - timedelta(days=7)

@@ -13,6 +13,7 @@ from pathlib import Path
 from urgent_collector import FEEDS, KST, UTC, MAX_ITEMS, scan_feeds
 from src.editorial import briefing_window
 from src.trends import WEEKLY
+from src.checkpoints import prior_checks, BACKFILL, OVERLAP
 
 OUTPUT_BYTES = 2 * 1024 * 1024
 DATE_ONLY = {"kisa-reports": KST, "cisa-kev": UTC, "kisa": KST, "pipc": KST}
@@ -85,12 +86,17 @@ def write_pages(articles):
         for offset in range(0, len(articles), MAX_ITEMS):
             rows = articles[offset:offset + MAX_ITEMS]
             path = directory / f"page-{len(pages) + 1:04d}.json"
-            payload = json.dumps(rows).encode()
+            payload = json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()
             if len(payload) > OUTPUT_BYTES:
                 raise ValueError("page exceeds output budget")
             with path.open("xb") as stream:
                 stream.write(payload)
-            pages.append({"file": str(path), "count": len(rows)})
+            index = path.with_suffix(".jsonl")
+            keys = ("source", "title", "url", "eligible_at", "window_status")
+            with index.open("x", encoding="utf8") as stream:
+                for pos, row in enumerate(rows):
+                    stream.write(json.dumps([pos, *(row.get(key) for key in keys)], ensure_ascii=False) + "\n")
+            pages.append({"file": str(path), "index": str(index), "count": len(rows)})
         if not pages:
             directory.rmdir()
         return pages
@@ -103,14 +109,24 @@ def collect(path, day, slot, now, *, weekly=False, pages=False):
     window = briefing_window(path, day, slot, include_basis=True)
     cutoff = datetime.fromisoformat(window["cutoff"])
     start = datetime.fromisoformat(window["start"]) if window["start"] else cutoff - timedelta(hours=24)
-    end = min(now, cutoff)
+    if now < cutoff:
+        raise ValueError("collection before cutoff")
+    end = cutoff
+    checks, review = prior_checks(path, cutoff)
+
+    def floor(source):
+        if not checks and window["window_basis"] == "24h_fallback":
+            return start
+        return min(start, max(end - BACKFILL, min(start, checks.get(source, start)) - OVERLAP))
     if end <= start:
         raise ValueError("collection window has not started")
     sources, articles = {}, []
     seen_urls = set()
-    for source, (batch, stats) in scan_feeds(now, daily=True, weekly=weekly).items():
+    for source, (batch, stats) in scan_feeds(now, daily=True, weekly=weekly, github_since=floor("github")).items():
         latest = stats.get("latest")
         status = "failed" if batch is None else "partial" if stats.get("partial") else "ok"
+        oldest = None
+        lower = floor(source)
         selected = {}
         duplicates = 0
         for item in batch or ():
@@ -122,8 +138,10 @@ def collect(path, day, slot, now, *, weekly=False, pages=False):
                 selected[key] = {**item, "window_status": "verify_release_date", "eligible_at": None}
                 continue
             timestamps = [datetime.fromisoformat(item[field]) for field in ("published", "updated") if item[field]]
-            eligible = [(stamp, value) for stamp in timestamps
-                        if (value := window_status(source, stamp, start, end))
+            if timestamps:
+                oldest = min(oldest or max(timestamps), max(timestamps))
+            eligible = [(stamp, value if stamp > start or source in DATE_ONLY else "late_overlap_verify") for stamp in timestamps
+                        if (value := window_status(source, stamp, lower, end))
                         in {"in_window", "date_overlap_verify"}]
             if eligible:
                 stamp, discovery = max(eligible)
@@ -140,6 +158,14 @@ def collect(path, day, slot, now, *, weekly=False, pages=False):
         articles.extend(ordered)
         sources[source] = {
             "status": status,
+            "checked_at": stats.get("checked_at", datetime.now(UTC).isoformat()),
+            "oldest": oldest.isoformat() if oldest else None,
+            "review_from": lower.isoformat(),
+            "backfill_limited": checks.get(source, start) < lower,
+            "coverage_unknown": status != "ok" or not oldest or oldest > lower,
+            "limit": stats.get("limit"), "near_limit": stats.get("near_limit", False),
+            "order_steps": {k: stats.get(k, 0) for k in ("asc", "desc", "ties")} if source == "msrc" else None,
+            "bytes": stats.get("bytes"), "api_pages": stats.get("pages"),
             "error": stats.get("error"),
             "http": stats.get("http"),
             "elapsed_ms": stats.get("elapsed_ms"),
@@ -158,6 +184,12 @@ def collect(path, day, slot, now, *, weekly=False, pages=False):
               "effective_end": end.isoformat(), "window_basis": window["window_basis"],
               "recent_7d_unique": recent_mix(path, cutoff), "sources": sources,
               "search_tasks": search_tasks(sources, start, end), "eligible_count": len(articles)}
+    result["collection"] = {"start": start.isoformat(), "cutoff": cutoff.isoformat(),
+                            "sources": {key: [row["status"], row["checked_at"]] for key, row in sources.items()}}
+    result["review_queue"] = [{"title": r["title"], "url": r["url"]} for r in review[:50]]
+    result["review_count"] = len(review)
+    if pages and review:
+        result["review_pages"] = write_pages([dict(r, window_status="daily_review", eligible_at=None) for r in review])
     if pages:
         result["pages"] = write_pages(articles)
         return result
@@ -175,6 +207,8 @@ def collect(path, day, slot, now, *, weekly=False, pages=False):
     if len(bounded) < len(articles):
         result["warning"] = "Output truncated. Collect with --pages for the complete snapshot."
     result["articles"] = bounded
+    for key, row in sources.items():
+        result["collection"]["sources"][key][0] = row["status"]
     return result
 
 
@@ -183,6 +217,7 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=Path, default=STATE)
+    parser.add_argument("--snapshot", type=Path, help="Write metadata for the card to a new private file")
     parser.add_argument("--pages", action="store_true", help="Write private JSON pages and print their manifest")
     parser.add_argument("--weekly", action="store_true", help="Also inspect GitHub Trending weekly")
     parser.add_argument("date", type=date.fromisoformat)
@@ -192,7 +227,10 @@ def main():
         result = collect(args.state, args.date, args.slot, datetime.now(UTC), weekly=args.weekly, pages=args.pages)
     except (ValueError, OSError) as error:
         parser.error(str(error))
-    print(json.dumps(result))
+    if args.snapshot:
+        with args.snapshot.open("x", encoding="utf8") as stream:
+            json.dump(result, stream, ensure_ascii=False)
+    print(json.dumps(result, ensure_ascii=True))
     return 2 if any(row["status"] != "ok" for row in result["sources"].values()) else 0
 
 

@@ -53,7 +53,7 @@ class CollectorTest(unittest.TestCase):
         stats = {}
         with patch.object(collector, "MAX_ROWS", 1):
             self.assertEqual(list(collector.limited_rows([1, 2], stats, monotonic() + 5)), [1])
-        self.assertEqual(stats, {"partial": 1})
+        self.assertEqual(stats, {"partial": 1, "limit": "rows"})
         self.assertEqual(list(collector.limited_rows([1], stats, monotonic() - 1)), [])
 
     def test_original_403_is_not_retried(self):

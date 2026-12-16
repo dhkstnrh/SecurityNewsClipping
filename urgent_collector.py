@@ -98,13 +98,15 @@ SEVERE = re.compile(
     r"actively exploited|active exploitation|exploited in the wild|exploitation in the wild", re.I
 )
 PRIVACY_IMPACT = re.compile(r"개인\s*정보|고객\s*정보|회원\s*정보")
-IMPACT_COUNT = re.compile(r"(?<![\d,])(\d[\d,]{0,14})(?:\s*만\s*(\d[\d,]{0,4}))?\s*(?:명|건)")
+IMPACT_COUNT = re.compile(r"(?<![\d,])(\d[\d,]{0,14})(?:\s*만\s*([\d,]{0,5}))?\s*(?:명|건|계정|개)")
 LOOKBACK = timedelta(hours=36)
 CLAIM_TIMEOUT = timedelta(minutes=30)
 RETRY_HOURS = (4, 8, 16, 24)
 MAX_BYTES = 4 * 1024 * 1024
 DETAIL_BYTES = 512 * 1024
 MAX_ROWS = 6000
+MSRC_ROWS = 12000
+MSRC_BYTES = 8 * 1024 * 1024
 MAX_ITEMS = 150
 MAX_DETAILS = 12
 RETENTION_DAYS = 90
@@ -189,16 +191,17 @@ def make_item(source, source_id, kind, url, title, details, published, updated, 
         return None
     cves = sorted(set(CVE.findall(f"{source_id} {title} {details}".upper())))
     text = title + " " + details
-    large_privacy_incident = PRIVACY_IMPACT.search(title) and any(
-        remainder or int(count.replace(",", "")) >= 10_000
-        for count, remainder in IMPACT_COUNT.findall(title)
+    large_privacy_incident = (PRIVACY_IMPACT.search(title) or re.search(r"계정.{0,12}(?:유출|탈취|노출)", title)) and any(
+        match[2] is not None or int(match[1].replace(",", "")) >= 10_000
+        for match in IMPACT_COUNT.finditer(title)
     )
     if not daily and kind == "news" and not (
         (SEVERE.search(text) or large_privacy_incident)
-        and (INCIDENT.search(title) or CVE.search(title) or SEVERE.search(title))
+        and (large_privacy_incident or INCIDENT.search(title) or CVE.search(title) or SEVERE.search(title))
     ):
         return None
     if not daily and kind == "english-news" and not re.search(
+        r"exploited in attacks|(?:steal|stole)\b.{0,32}(?:data|records|accounts)|"
         r"ransomware|data breach|stolen data|actively exploited|zero.day|confirmed exploitation|critical.{0,30}CVE",
         text, re.I
     ):
@@ -207,7 +210,7 @@ def make_item(source, source_id, kind, url, title, details, published, updated, 
                                  re.search(r"CVSSv?\d*(?:\.\d)?\s+Score:\s*(?:9\.\d|10\.0)\b", details, re.I)):
         return None
     stamps = [stamp for stamp in (published, updated) if stamp is not None]
-    if not stamps or (min(stamps) if daily else max(stamps)) > now + timedelta(minutes=10):
+    if not stamps or (not daily and max(stamps) > now + timedelta(minutes=10)):
         return None
     source_id = source_id.strip()
     if "://" in source_id or not source_id:
@@ -242,6 +245,12 @@ def record_entry(stats, title, published, updated, source_id=None, url=None):
         dated = {"title": clean(title)[:350], "utc": latest.isoformat()}
         if source_id:
             dated.update(source_id=source_id, url=url, date=latest.astimezone(KST).date().isoformat())
+        if stats.get("source") == "msrc":
+            previous = stats.get("last_seen")
+            if previous:
+                key = "asc" if dated["utc"] > previous else "desc" if dated["utc"] < previous else "ties"
+                stats[key] = stats.get(key, 0) + 1
+            stats["last_seen"] = dated["utc"]
         if stats["latest"] is None or dated["utc"] > stats["latest"]["utc"]:
             stats["latest"] = dated
 
@@ -410,14 +419,19 @@ def parse_board(source, body, now, stats, deadline=None, *, daily=False):
             selected = (PIPC_BREACH.search(title) and PIPC_RESPONSE.search(title)
                         and not PIPC_ADMIN.search(title))
         if selected:
-            yield make_item(source, source_id, "official", url, title, details, published, None, now)
+            item = make_item(source, source_id, "official", url, title, details, published, None, now)
+            if item and url in advisories:
+                item["detail_missing"] = not details
+            yield item
 
 
-def limited_rows(rows, stats, deadline):
+def limited_rows(rows, stats, deadline, source=None):
+    limit = MSRC_ROWS if source == "msrc" else MAX_ROWS
     for index, row in enumerate(rows):
-        if index >= MAX_ROWS or (deadline is not None and monotonic() >= deadline):
+        if index >= limit or (deadline is not None and monotonic() >= deadline):
             if stats is not None:
                 stats["partial"] = stats.get("partial", 0) + 1
+                stats["limit"] = "rows" if index >= limit else "deadline"
             break
         yield row
 
@@ -430,7 +444,7 @@ def parse_feed(source, kind, body, now, stats=None, deadline=None, *, daily=Fals
         rows = json.loads(body)
         if not isinstance(rows, list):
             raise ValueError("invalid GitHub advisory list")
-        for row in limited_rows(rows, stats, deadline):
+        for row in limited_rows(rows, stats, deadline, source):
             published, updated = timestamp(row["published_at"]), timestamp(row["updated_at"])
             record_entry(stats, row["summary"], published, updated)
             packages = sorted(json.dumps({key: vulnerability.get(key) for key in
@@ -447,7 +461,7 @@ def parse_feed(source, kind, body, now, stats=None, deadline=None, *, daily=Fals
         rows = json.loads(body)["vulnerabilities"]
         if not isinstance(rows, list):
             raise ValueError("invalid KEV catalog")
-        for row in limited_rows(rows, stats, deadline):
+        for row in limited_rows(rows, stats, deadline, source):
             cve = row["cveID"]
             if not CVE.fullmatch(cve):
                 continue
@@ -466,7 +480,7 @@ def parse_feed(source, kind, body, now, stats=None, deadline=None, *, daily=Fals
     if root.tag.rsplit("}", 1)[-1].lower() not in {"rss", "rdf", "feed"}:
         raise ValueError("not a feed")
     rows = (row for row in root.iter() if row.tag.rsplit("}", 1)[-1] in {"item", "entry"})
-    for row in limited_rows(rows, stats, deadline):
+    for row in limited_rows(rows, stats, deadline, source):
         fields = {}
         for node in row:
             key = node.tag.rsplit("}", 1)[-1]
@@ -521,22 +535,55 @@ def download(url, deadline=None, timeout=8, *, max_bytes=None, direct=False):
         raise TimeoutError("feed deadline")
 
 
-def fetch(source, now, details=False, telemetry=None, deadline=None, *, daily=False):
+def fetch(source, now, details=False, telemetry=None, deadline=None, *, daily=False, since=None):
     kind, url = DAILY_FEEDS[source] if daily and source in DAILY_FEEDS else FEEDS[source]
     if daily and kind == "github":
         url = url.replace("&severity=critical", "")
     stats = {"source": source, "http": None, "parsed": 0, "latest": None}
     try:
-        stats["http"], body = download(url, deadline, 14 if source == "cert-eu" else 8) if deadline else download(url)
+        if source == "msrc":
+            stats["http"], body = download(url, deadline, max_bytes=MSRC_BYTES)
+        else:
+            stats["http"], body = download(url, deadline, 14 if source == "cert-eu" else 8) if deadline else download(url)
         stats["bytes"] = len(body)
         parse_deadline = deadline - 1 if deadline and kind == "official" else deadline
         parsed = parse_feed(source, kind, body, now, stats, parse_deadline, daily=daily)
         items = [item for item in parsed if item]
+        if kind == "github" and daily and since and items:
+            page = 1
+            seen = set()
+            while True:
+                stats["pages"] = page
+                dates = [datetime.fromisoformat(row["updated"]) for row in items if row["updated"]]
+                if len(dates) != len(items) or dates != sorted(dates, reverse=True):
+                    stats.update(partial=1, limit="order")
+                    break
+                if len(items) < page * 50 or dates[-1] < since:
+                    break
+                if page >= 5 or (deadline and monotonic() >= deadline):
+                    stats.update(partial=1, limit="pages_or_deadline")
+                    break
+                seen.update(row["url"] for row in items)
+                page += 1
+                try:
+                    _, data = download(url + f"&page={page}", deadline)
+                    stats["bytes"] += len(data)
+                    more = [row for row in parse_feed(source, kind, data, now, stats, deadline, daily=True) if row]
+                    if not more:
+                        break
+                    if all(row["url"] in seen for row in more):
+                        stats.update(partial=1, limit="repeated_page")
+                        break
+                    items.extend(more)
+                except Exception as exc:
+                    stats.update(partial=1, error="NextPage:" + type(exc).__name__)
+                    break
         items.sort(key=lambda item: max(item["published"] or "", item["updated"] or ""), reverse=True)
         if not daily and kind != "kev" and len(items) > MAX_ITEMS:
+            stats["limit"] = "matches"
             stats["partial"] = stats.get("partial", 0) + len(items) - MAX_ITEMS
             del items[MAX_ITEMS:]
-        if source in DAILY_FEEDS and len(items) < stats["parsed"]:
+        if daily and len(items) < stats["parsed"]:
             stats["partial"] = stats.get("partial", 0) + stats["parsed"] - len(items)
             if not items:
                 raise ValueError("feed has no usable entries")
@@ -548,12 +595,19 @@ def fetch(source, now, details=False, telemetry=None, deadline=None, *, daily=Fa
         print(f"{source}: HTTP {stats['http']}, {len(body)} bytes, {len(items)} matched", file=sys.stderr)
         return items
     except Exception as exc:
+        if str(exc) == "feed exceeds limit":
+            stats["limit"] = "bytes"
         stats["http"] = getattr(exc, "code", stats["http"])
         stats["error"] = type(exc).__name__
         print(f"{source}: {type(exc).__name__}", file=sys.stderr)
         return None
     finally:
+        if source == "msrc" and (stats.get("limit") or stats["parsed"] >= MSRC_ROWS * .8
+                                  or stats.get("bytes", 0) >= MSRC_BYTES * .8):
+            print("msrc: capacity warning " + str(stats.get("limit", "80%")), file=sys.stderr)
         if telemetry is not None:
+            if source == "msrc":
+                stats["near_limit"] = stats["parsed"] >= MSRC_ROWS * .8 or stats.get("bytes", 0) >= MSRC_BYTES * .8 or bool(stats.get("limit"))
             telemetry[source] = stats
         if details:
             print(json.dumps({key: value for key, value in stats.items() if key != "latest"}), file=sys.stderr)
@@ -597,6 +651,12 @@ def collect(db, batches, now, telemetry=None):
                     if not db.execute(
                         "SELECT 1 FROM candidates WHERE identity = ?", (item["identity"],)
                     ).fetchone():
+                        continue
+                if item.get("detail_missing"):
+                    prior = db.execute("SELECT content FROM candidates WHERE identity=? ORDER BY observed DESC LIMIT 1",
+                                       (item["identity"],)).fetchone()
+                    if prior and json.loads(prior[0]).get("title") == item["title"]:
+                        duplicates += 1
                         continue
                 received += 1
                 inserted = db.execute(
@@ -652,6 +712,11 @@ def apply_review(db, candidate_ids, disposition, claim, now, reason=None):
                                "(candidate TEXT, claim TEXT, at TEXT, PRIMARY KEY(candidate, claim))")
                     db.execute("INSERT OR IGNORE INTO quality_verification VALUES (?, ?, ?)",
                                (candidate_id, claim, now.isoformat()))
+                    count = db.execute("SELECT count(*) FROM quality_verification WHERE candidate=?",
+                                       (candidate_id,)).fetchone()[0]
+                    if count >= 5:
+                        db.execute("UPDATE candidates SET disposition='daily_review' WHERE id=? AND disposition IS NULL",
+                                   (candidate_id,))
             else:
                 db.execute("UPDATE candidates SET disposition = ? WHERE id = ? AND disposition IS NULL",
                            (disposition, candidate_id))
@@ -668,7 +733,9 @@ def source_health(db, telemetry, now):
             old = db.execute("SELECT success, latest, streak, status FROM source_health WHERE source = ?",
                              (source,)).fetchone()
             success, latest, streak, previous = old or (None, None, 0, None)
-            if stats.get("error"):
+            if stats.get("limit") in {"bytes", "rows", "matches"}:
+                status, streak = "limited", 0
+            elif stats.get("error"):
                 streak += 1
                 status = "long_outage" if streak >= 6 else "failed"
             else:
@@ -687,7 +754,7 @@ def source_health(db, telemetry, now):
     return changes
 
 
-def scan_feeds(now, details=False, *, daily=False, weekly=False):
+def scan_feeds(now, details=False, *, daily=False, weekly=False, github_since=None):
     deadline = monotonic() + SCAN_SECONDS
     extra = {}
     if daily:
@@ -700,13 +767,15 @@ def scan_feeds(now, details=False, *, daily=False, weekly=False):
         if source in extra:
             return trends.fetch(source, extra[source], now, deadline)
         observed = {}
-        batch = fetch(source, now, details, observed, deadline, daily=daily)
+        batch = fetch(source, now, details, observed, deadline, daily=daily,
+                      **({"since": github_since} if daily and source == "github" else {}))
         return batch, observed.get(source, {"error": "MissingTelemetry"})
 
     def fetch_with_stats(source):
         started = monotonic()
         batch, stats = read_source(source)
         if daily:
+            stats["checked_at"] = datetime.now(UTC).isoformat()
             stats["elapsed_ms"] = round((monotonic() - started) * 1000)
         return batch, stats
 

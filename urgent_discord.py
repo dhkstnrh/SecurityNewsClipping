@@ -23,6 +23,7 @@ from src.editorial import (
     weekly_required,
 )
 from src.quality import save_week
+from src import checkpoints
 from src.editorial import verify_status
 from src.mobile import badge, render, validate_mobile_report, validate_search_log
 
@@ -166,10 +167,13 @@ def verify_receipt(receipt, expected):
     return receipt_id(receipt)
 
 
-def send(db, event, revision, body, *, post=None, entries=(), snapshot=None):
+def send(db, event, revision, body, *, post=None, entries=(), snapshot=None, collection=None):
     prior = db.execute("SELECT status FROM deliveries WHERE event = ? AND revision = ?",
                        (event, revision)).fetchone()
     if prior:
+        if prior[0] == ABANDONED:
+            print(ABANDONED)
+            return 2
         print("already_sent" if prior[0] == "sent" else prior[0])
         return 0 if prior[0] == "sent" else 2
 
@@ -206,6 +210,7 @@ def send(db, event, revision, body, *, post=None, entries=(), snapshot=None):
         if entries or snapshot is not None:
             reserve(db, event, revision, entries)
         if snapshot is not None:
+            checkpoints.stage(db, event, collection)
             db.execute("INSERT INTO briefing_payloads VALUES (?, ?, ?) "
                        "ON CONFLICT(event) DO UPDATE SET card=excluded.card, report=excluded.report",
                        (event, *snapshot))
@@ -239,6 +244,7 @@ def send(db, event, revision, body, *, post=None, entries=(), snapshot=None):
         raise ValueError("receipt does not match webhook")
     message_id = verify_receipt(receipt, expected)
     with db:
+        # A human may have closed the reservation while the receipt was in flight.
         mark_sent(db, event, revision, message_id)
     print("sent")
     return 0
@@ -267,6 +273,11 @@ def briefing_today():
 
 
 def briefing_payload(card, report, *, strict=False):
+    if not isinstance(card.get("fields", []), list):
+        raise ValueError("invalid briefing fields")
+    card = {**card, "title": card["title"].strip(), "description": card["description"].strip(),
+            "fields": [{**field, "name": field["name"].strip(), "value": field["value"].strip()}
+                       for field in card.get("fields", [])]}
     if "layout" in card and card["layout"] != "mobile":
         raise ValueError("unknown layout")
     color = None
@@ -337,13 +348,15 @@ def send_brief(db, day, slot, card=None, report=None, *, strict=False):
         body, entries = validated_brief(day, slot, card, report, strict=strict)
         print("card:", end=" ")
         status = send(db, event, "card", body, entries=entries,
-                      snapshot=(json.dumps(body), report))
+                      snapshot=(json.dumps(body), report), collection=card.get("collection") if strict else None)
         if status:
             return status
     stages = dict(db.execute("SELECT revision, status FROM deliveries WHERE event = ?", (event,)))
     if stages.get("report") == "sent":
         print("already_sent")
         return 0
+    if stages.get("report") == ABANDONED:
+        return 2
     if stages.get("card") != "sent":
         raise ValueError("a verified card is required before resuming the attachment")
     row = db.execute("SELECT report FROM briefing_payloads WHERE event = ?", (event,)).fetchone()
@@ -365,6 +378,9 @@ def mark_sent(db, event, revision, message_id):
     if db.execute("SELECT 1 FROM deliveries WHERE message_id = ? AND (event, revision) <> (?, ?)",
                   (message_id, event, revision)).fetchone():
         raise ValueError("message already belongs to another delivery")
+    if db.execute("UPDATE deliveries SET status='pending' WHERE event=? AND revision=? AND status=?",
+                  (event, revision, ABANDONED)).rowcount:
+        db.execute("UPDATE reconciliation SET late_id=? WHERE event=? AND revision=?", (message_id, event, revision))
     changed = db.execute("UPDATE deliveries SET status = 'sent', message_id = ? "
                          "WHERE event = ? AND revision = ? AND status = 'pending'",
                          (message_id, event, revision)).rowcount
@@ -379,13 +395,46 @@ def mark_sent(db, event, revision, message_id):
         _, raw_day, slot = event.split(":")
         day = date.fromisoformat(raw_day)
         if weekly_required(day, slot):
-            save_week(db, day, KST, UTC)
+            db.execute("SAVEPOINT weekly_stats")
+            try:
+                save_week(db, day, KST, UTC)
+            except (ValueError, TypeError, KeyError, AttributeError, sqlite3.Error):
+                db.execute("ROLLBACK TO weekly_stats")
+                db.execute("CREATE TABLE IF NOT EXISTS stats_retry(event TEXT PRIMARY KEY)")
+                db.execute("INSERT OR IGNORE INTO stats_retry VALUES (?)", (event,))
+                print("weekly statistics require recalculation", file=sys.stderr)
+            finally:
+                db.execute("RELEASE weekly_stats")
+    if event.startswith("daily:"):
+        checkpoints.complete(db, event, datetime.now(UTC))
+
+
+ABANDONED = "abandoned_unverified"
+
+
+def reconcile(db, event, revision, reason, evidence, *, approved_at):
+    """Bind human approval to this pending reservation, even across a concurrent rejection."""
+    if not all(8 <= len(x.strip()) <= 500 for x in (reason, evidence)):
+        raise ValueError("reason and evidence references required")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS reconciliation (
+            event TEXT, revision TEXT, at TEXT, reason TEXT, evidence TEXT, expected TEXT,
+            late_id TEXT, PRIMARY KEY(event, revision))""")
+        row = db.execute("SELECT expected FROM delivery_evidence WHERE event=? AND revision=?",
+                         (event, revision)).fetchone()
+        if not row or db.execute("UPDATE deliveries SET status=? WHERE event=? AND revision=? "
+                                 "AND status='pending' AND message_id IS NULL AND at=?",
+                                 (ABANDONED, event, revision, approved_at)).rowcount != 1:
+            raise ValueError("pending evidence required")
+        db.execute("INSERT INTO reconciliation VALUES (?,?,?,?,?,?,NULL)",
+                   (event, revision, datetime.now(UTC).isoformat(), reason, evidence, row[0]))
 
 
 def confirm_delivery(db, event, revision, message_id):
     prior = db.execute("SELECT status FROM deliveries WHERE event = ? AND revision = ?",
                        (event, revision)).fetchone()
-    if not prior or prior[0] != "pending" or not re.fullmatch(r"[0-9]{16,22}", message_id):
+    if not prior or prior[0] not in ("pending", ABANDONED) or not re.fullmatch(r"[0-9]{16,22}", message_id):
         raise ValueError("pending delivery and message ID required")
     db.execute(EVIDENCE_SCHEMA)
     evidence = db.execute("SELECT expected FROM delivery_evidence WHERE event = ? AND revision = ?",
@@ -414,6 +463,7 @@ def confirm_delivery(db, event, revision, message_id):
             digest = hashlib.sha256(snapshot[0]).hexdigest()
         verify_attachment(receipt, expected["size"], digest)
     with db:
+        # A human may have closed the reservation while the receipt was in flight.
         mark_sent(db, event, revision, message_id)
     print("confirmed")
 
@@ -511,7 +561,7 @@ def brief_gate(path, now, scheduled=None):
         return 3
     event = brief_event(now.date(), slot)
     statuses = {row["revision"]: row["status"] for row in read_deliveries(path, event)}
-    if "pending" in statuses.values():
+    if "pending" in statuses.values() or ABANDONED in statuses.values():
         print("briefing delivery requires reconciliation", file=sys.stderr)
         return 3
     if statuses.get("card") == statuses.get("report") == "sent":
@@ -541,22 +591,42 @@ def check_claim(db, token, ids, now):
 
 
 def preview_status(path, entries):
-    if any(entry[6].get("publication_status") for entry in entries):
-        uri = path.resolve().as_uri() + "?mode=ro" if path.exists() else ":memory:"
-        with closing(sqlite3.connect(uri, uri=True)) as reader:
-            verify_status(reader, entries)
+    from src.editorial import LINK
+    with closing(sqlite3.connect(":memory:")) as copy:
+        if path.exists():
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as reader:
+                reader.backup(copy)
+        copy.execute(DELIVERY_SCHEMA)
+        reserve(copy, "preview:" + uuid4().hex, "preview", entries)
+        for event, _, _, summary, *_ in entries:
+            for _, url in LINK.findall(summary):
+                if copy.execute("""SELECT 1 FROM editorial_events e JOIN deliveries d
+                     ON (e.delivery,e.step)=(d.event,d.revision)
+                     WHERE e.event<>? AND instr(e.summary,?)>0 LIMIT 1""", (event, "](" + url + ")")).fetchone():
+                    print("warning: shared source across events", file=sys.stderr)
+        scores = [row[6].get("points", 0) for row in entries if row[2] != "digest"]
+        if scores != sorted(scores, reverse=True):
+            print("warning: review editorial score order", file=sys.stderr)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--state", type=Path, default=STATE)
     actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("unresolved")
+    close = actions.add_parser("abandon-unverified")
+    close.add_argument("event")
+    close.add_argument("revision")
+    close.add_argument("--reason", required=True)
+    close.add_argument("--evidence", required=True)
+    close.add_argument("--accept-duplicate-risk", action="store_true")
     history = actions.add_parser("history")
     history.add_argument("--event")
     history.add_argument("--pending", action="store_true")
     timeline_command = actions.add_parser("timeline")
     timeline_command.add_argument("--scope", choices=["official", "legacy", "pending", "event"], default="official")
     timeline_command.add_argument("--event")
+    timeline_command.add_argument("--brief", action="store_true")
     timeline_command.add_argument("--as-of", type=datetime.fromisoformat)
     rank_command = actions.add_parser("rank")
     rank_command.add_argument("card", type=Path)
@@ -611,6 +681,28 @@ def main(argv=None):
         if not args.dry_run and not hmac.compare_digest(args.approved_sha256 or "", digest):
             raise ValueError("independent review digest required")
 
+    if args.action == "unresolved":
+        rows = []
+        if args.state.exists():
+            with closing(sqlite3.connect(args.state.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='deliveries'").fetchone():
+                    for event, rev, at, status in db.execute("SELECT event,revision,at,status FROM deliveries "
+                                                            "WHERE status IN ('pending',?)", (ABANDONED,)):
+                        rows.append(dict(event=event, revision=rev, at=at, status=status))
+        print(json.dumps(rows))
+        return 0
+    if args.action == "abandon-unverified":
+        current = read_deliveries(args.state, args.event, revision=args.revision)
+        if len(current) != 1 or current[0]["status"] != "pending":
+            raise ValueError("pending reservation required")
+        at = current[0]["at"]
+        phrase = f"ACCEPT {args.event} {args.revision} {at}"
+        if (not args.accept_duplicate_risk or not sys.stdin.isatty()
+                or input(f"Human review only. Duplicate risk. Type {phrase}: ") != phrase):
+            raise ValueError("interactive approval required")
+        with closing(sqlite3.connect(args.state.resolve().as_uri() + "?mode=rw", uri=True)) as db:
+            reconcile(db, args.event, args.revision, args.reason, args.evidence, approved_at=at)
+        return 0
     if args.action == "history":
         print(json.dumps(read_deliveries(args.state, args.event, args.pending)))
         return 0
@@ -631,6 +723,8 @@ def main(argv=None):
     if args.action == "post":
         if not KEY.fullmatch(args.event) or not KEY.fullmatch(args.revision):
             raise ValueError("invalid event or revision")
+        if (args.claim or args.candidate) and card.get("layout") != "mobile":
+            raise ValueError("scheduled mobile required")
         entries = manifest(card, official=True)
         if (len(entries) != 1 or entries[0][:2] != (args.event.lower(), args.revision.lower())
                 or entries[0][2] == "digest" or entries[0][6].get("topic") == "it"
@@ -640,10 +734,24 @@ def main(argv=None):
         body = briefing_payload(card, b"urgent", strict=True)
         body["embeds"][0].pop("footer")
         if args.dry_run:
+            if args.claim or args.candidate:
+                with closing(sqlite3.connect(args.state.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                    check_claim(db, args.claim, args.candidate, datetime.now(UTC))
+            if read_deliveries(args.state, args.event, revision=args.revision):
+                raise EventConflict("alert already reserved; check history")
             preview_status(args.state, entries)
             print("valid card" + (" " + digest if digest else ""))
             return 0
-    if args.action == "brief" and args.scheduled and card.get("layout") == "mobile":
+    if args.action == "brief" and args.dry_run:
+        if read_deliveries(args.state, brief_event(args.date, args.slot)):
+            raise EventConflict("briefing already reserved; check history")
+    if args.action == "brief" and not args.dry_run:
+        cutoff = datetime.fromisoformat(briefing_window(args.state, args.date, args.slot)["cutoff"])
+        if datetime.now(KST) < cutoff:
+            raise ValueError("scheduled period not open")
+    if args.action == "brief" and (args.scheduled or "collection" in card):
+        checkpoints.validate(card, report.decode("utf-8-sig"), briefing_window(args.state, args.date, args.slot),
+                             datetime.now(KST))
         validate_search_log(report.decode("utf-8-sig"))
     if args.action == "brief" and args.dry_run:
         _, entries = validated_brief(args.date, args.slot, card, report)
@@ -667,7 +775,12 @@ def main(argv=None):
         if args.state.exists():
             with closing(sqlite3.connect(args.state.resolve().as_uri() + "?mode=ro", uri=True)) as reader:
                 rows = timeline(reader, args.as_of or datetime.now(UTC), scope=args.scope, event=args.event)
-        print(json.dumps(rows))
+        if args.brief:
+            rows = [{key: row.get(key) for key in ("event", "revision", "official_at", "status", "summary")}
+                    for row in rows]
+        if args.brief and hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
+        print(json.dumps(rows, ensure_ascii=not args.brief))
         return 0
     if args.action == "post" and (args.claim or args.candidate):
         with closing(sqlite3.connect(args.state.resolve().as_uri() + "?mode=ro", uri=True)) as reader:
@@ -700,8 +813,13 @@ def run(argv=None):
     except HTTPError as error:
         print(f"Discord rejected or failed request (HTTP {error.code})", file=sys.stderr)
         return 2
-    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError) as error:
-        print(f"delivery error: {type(error).__name__}", file=sys.stderr)
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, IndexError, EOFError) as error:
+        safe = ("scheduled period", "scheduled mobile", "invalid source observation", "collection window",
+                "invalid briefing header", "missing or duplicate search", "invalid search result",
+                "missing critical", "invalid mobile", "use two or three sentences", "invalid briefing field",
+                "mobile header", "invalid event manifest", "briefing issue", "interactive approval")
+        code = next((prefix for prefix in safe if type(error) is ValueError and str(error).startswith(prefix)), None)
+        print(f"delivery error: {code or type(error).__name__}", file=sys.stderr)
         return 2
 
 

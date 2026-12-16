@@ -125,7 +125,7 @@ class DiscoveryTests(unittest.TestCase):
     def test_it_section_and_primary_announcement(self):
         card = json.loads((Path(__file__).parents[1] / "examples/card.json").read_text(encoding="utf-8"))
         item = card["events"][0]
-        item.update(topic="it", category="동향", event="fixture-release", canonical_title="Fixture", aliases=[])
+        item.update(official_at="2026-12-16", topic="it", category="동향", event="fixture-release", canonical_title="Fixture", aliases=[])
         item["importance"]["damage"] = {"level": "unknown", "reason": "미확인"}
         link = "[가상 도구의 변경 내역](https://example.org/releases/2)"
         item["summary"] = "지원 버전 변경 " + link

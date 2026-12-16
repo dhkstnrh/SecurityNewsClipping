@@ -73,6 +73,8 @@ def slot_state(runs, slot, *, daily_state=None, urgent_state=None):
     if daily_state is not None and status in {"completed", "skipped_precheck"}:
         receipts = {item["revision"]: item for item in read_deliveries(
             daily_state, brief_event(slot.date(), slot.strftime("%H%M")))}
+        if any(item["status"] == "abandoned_unverified" for item in receipts.values()):
+            return "ledger_unverified"
         if any(item["status"] == "pending" for item in receipts.values()):
             return "ledger_pending"
         if all(receipts.get(step, {}).get("status") == "sent" and receipts[step]["message_id"]
@@ -108,8 +110,11 @@ def slot_state(runs, slot, *, daily_state=None, urgent_state=None):
                             return "completion_unverified"
                         states.add("ok")
                     else:
-                        states.add("ledger_pending" if items and items[0]["status"] == "pending" else "ledger_missing")
-                return next((status for status in ("ledger_pending", "ledger_missing") if status in states),
+                        if items and items[0]["status"] == "abandoned_unverified":
+                            states.add("ledger_unverified")
+                        else:
+                            states.add("ledger_pending" if items and items[0]["status"] == "pending" else "ledger_missing")
+                return next((status for status in ("ledger_pending", "ledger_unverified", "ledger_missing") if status in states),
                             result[0] if result else "ok")
             return "quiet" if content in {"NO_REPLY", "DISCORD_NO_ALERT"} else "completion_unverified"
         return "ok"
