@@ -46,7 +46,11 @@ Append `--scan` for counts only or `--preview` to show titles. Source errors and
 
 ## Briefing inputs and editorial decisions
 
-Run `python -B daily_feeds.py YYYY-MM-DD 0730` (or `1300`) for the briefing's feed candidates, collection window, and freshness across eleven sources. The assistant supplements the feed with web research and verifies original sources. Cards record evidence for exploitation, Korean impact, damage, and research value, plus material changes to an event. Use `urgent_discord.py rank` to inspect scores and unknowns, or `timeline --scope event --event EVENT` for the full event record. [Editorial guide](docs/EDITORIAL-GUIDE.md)
+Run `python -B daily_feeds.py YYYY-MM-DD 0730 --pages` (or `1300`) for the briefing's feed candidates, collection window, and freshness across the security and IT feeds. The assistant supplements the feed with web research and verifies original sources. Cards record evidence for exploitation, Korean impact, damage, and research value, plus material changes to an event. Use `urgent_discord.py rank` to inspect scores and unknowns, or `timeline --scope event --event EVENT` for the full event record. [Editorial guide](docs/EDITORIAL-GUIDE.md)
+
+Daily briefings use 34 feeds including GeekNews and daily GitHub Trending. Add `--weekly` for the weekly list. Keep the full security selection and prioritize security in the three card slots. Append one or two major IT changes only when the original announcement establishes a material change and user impact. Omit that section otherwise. Seven-day topic shares are observational. Urgent alerts remain security-only.
+
+Read every JSON file listed in pages (up to 150 rows each), reconcile the counts against eligible_count and remove the temporary files after review. The default inline output flags truncation at 2 MiB. Daily sources include Google Security and Kakao Tech. Editors record individual search outcomes and access restrictions. [Source policy](docs/SOURCES.md)
 
 ## Chat management
 

@@ -24,7 +24,7 @@ from src.editorial import (
 )
 from src.quality import save_week
 from src.editorial import verify_status
-from src.mobile import badge, render, validate_mobile_report
+from src.mobile import badge, render, validate_mobile_report, validate_search_log
 
 
 MAX_CARD_BYTES = 256 * 1024
@@ -633,7 +633,8 @@ def main(argv=None):
             raise ValueError("invalid event or revision")
         entries = manifest(card, official=True)
         if (len(entries) != 1 or entries[0][:2] != (args.event.lower(), args.revision.lower())
-                or entries[0][2] == "digest" or len(card.get("fields", [])) != 1
+                or entries[0][2] == "digest" or entries[0][6].get("topic") == "it"
+                or len(card.get("fields", [])) != 1
                 or card["fields"][0].get("event", "").lower() != entries[0][0]):
             raise ValueError("urgent event and card fields required")
         body = briefing_payload(card, b"urgent", strict=True)
@@ -642,6 +643,8 @@ def main(argv=None):
             preview_status(args.state, entries)
             print("valid card" + (" " + digest if digest else ""))
             return 0
+    if args.action == "brief" and args.scheduled and card.get("layout") == "mobile":
+        validate_search_log(report.decode("utf-8-sig"))
     if args.action == "brief" and args.dry_run:
         _, entries = validated_brief(args.date, args.slot, card, report)
         preview_status(args.state, entries)

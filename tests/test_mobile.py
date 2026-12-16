@@ -73,6 +73,25 @@ class MobileTests(unittest.TestCase):
             with self.assertRaises(EventConflict):
                 verify_status(db, manifest(self.card))
 
+    def test_security_first_and_no_it_quota(self):
+        self.assertEqual(len(self.embed()["fields"]), 1)
+        for index in range(1, 4):
+            key = f"security-{index}"
+            self.card["events"].append(dict(self.item, event=key))
+            if index < 3:
+                self.card["fields"].append(dict(self.field, event=key))
+        self.card["description"] = "07:30~13:00 KST · 국내 4건 · 해외 0건\\n📌 핵심 3건"
+        self.assertEqual(len(self.embed()["fields"]), 3)
+        self.card["events"][0]["topic"] = "it"
+        with self.assertRaisesRegex(ValueError, "security highlights"):
+            self.embed()
+
+    def test_more_than_two_it_additions_are_rejected(self):
+        from src.mobile import validate_mobile_report
+        self.card["events"] = [dict(self.item, topic="it", event=f"it-{index}") for index in range(3)]
+        with self.assertRaisesRegex(ValueError, "at most two"):
+            validate_mobile_report(self.card, self.report.decode())
+
     def test_invalid_long_card_and_links(self):
         for value in ["• 한 문장입니다.\n• [예시 확인](https://example.org/a)",
                       "• 설명입니다.\n• 설명입니다.\n• [예시 확인](https://example.org/)",

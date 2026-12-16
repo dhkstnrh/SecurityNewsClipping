@@ -1,8 +1,8 @@
 # 수집원 검증과 채택
 
-정기판의 `daily_feeds.py`는 아래 11개 출처를 회차 창에 맞춰 조회한다. 속보 필터를 통과하지 않는 기사와 권고도 포함하며 GitHub는 공개 검토 권고 최신 50건을 요청한다. 정기판은 KISA 목록을 참고해 편집 단계에서 개별 원문을 확인한다. 최신 항목의 날짜와 출처 성공 여부를 구분하고, 피드에서 발견되지 않은 중요 항목은 별도 검색으로 보완한다.
+정기판의 `daily_feeds.py`는 기존 11곳과 정기 전용 23개 출처를 회차 창에 맞춰 조회한다. 속보 필터를 통과하지 않는 기사와 권고도 포함하며 GitHub는 공개 검토 권고 최신 50건을 요청한다. 정기판은 KISA 목록을 참고해 편집 단계에서 개별 원문을 확인한다. 최신 항목의 날짜와 출처 성공 여부를 구분하고, 피드에서 발견되지 않은 중요 항목은 별도 검색으로 보완한다.
 
-2026-12-14에 공개 HTTP 주소를 확인했다. 자동 채택은 후보 수집을 뜻한다. 발송 전에 직접 출처로 영향을 재검증한다.
+아래 표는 2026-12-14의 속보 채택 검토 기록이다. 정기판 추가 출처는 아래 별도 목록을 따른다. 자동 채택은 후보 수집을 뜻한다. 발송 전에 직접 출처로 영향을 재검증한다.
 
 | 검토 대상 | 공개 확인 | 적용 및 판단 |
 | --- | --- | --- |
@@ -23,4 +23,45 @@
 
 공유 수집의 시작 주소는 고정 HTTPS이며 리디렉션을 허용하지 않습니다. 주소가 이동하면 새 공식 URL을 검증한 뒤 갱신합니다. 운영 DNS·프록시와 내부 주소 접근에는 별도 송신 정책을 적용합니다. 기사 링크에는 출처별 식별 파라미터만 남깁니다.
 
-수집 대기는 30초를 기준으로 합니다. 소스별 4 MiB·6,000행, KISA 상세 최대 12건·응답당 512 KiB·두 시도, 정기판 소스별 150건·전체 2 MiB JSON을 적용합니다. 속보는 일반 소스별 150건, KEV는 기존 항목 갱신을 보존하기 위해 6,000행을 적용합니다. 파싱·후보 제한으로 결과가 잘리면 부분 성공으로 표시하고 응답 바이트 초과는 소스 실패로 표시합니다. 블로킹 소켓과 단일 파서 호출은 즉시 취소되지 않을 수 있어 운영 사전 검사의 프로세스 제한도 유지합니다.
+수집 대기는 30초를 기준으로 합니다. 소스별 4 MiB·6,000행, KISA 상세 최대 12건·응답당 512 KiB·두 시도, 정기판 --pages 파일당 150건·파일당 2 MiB(기본 인라인 전체 2 MiB)을 적용합니다. 속보는 일반 소스별 150건, KEV는 기존 항목 갱신을 보존하기 위해 6,000행을 적용합니다. 파싱·후보 제한으로 결과가 잘리면 부분 성공으로 표시하고 응답 바이트 초과는 소스 실패로 표시합니다. 블로킹 소켓과 단일 파서 호출은 즉시 취소되지 않을 수 있어 운영 사전 검사의 프로세스 제한도 유지합니다.
+
+## 정기판 전용 후보
+
+[GeekNews 공식 피드](https://news.hada.io/rss/news)는 현재 [고정 Atom 피드](https://feeds.feedburner.com/geeknews-feed)로 안내한다. 이 목적지와 정확히 일치할 때만 별도로 요청한다. [GitHub Trending 일간](https://github.com/trending)은 보안 권고 API와 별개다. `--weekly` 사용 시 [주간](https://github.com/trending?since=weekly)도 확인하며 일간과 겹치는 저장소는 한 번만 표시한다. 목록은 탐색용이다. 원문 확인·재인용과 분류 기준은 [편집 가이드](EDITORIAL-GUIDE.md)를 따른다.
+
+
+## 정기판 추가 고정 출처
+
+기존 [보호나라 보안공지](https://www.boho.or.kr/kr/bbs/list.do?bbsId=B0000133&menuNo=205020)는 한 번만 수집한다. 별도 보고서/가이드 피드는 [보호나라 RSS 안내](https://www.boho.or.kr/kr/subPage.do?menuNo=205121)에서 확인했다. [전자신문 분야별 RSS](https://www.etnews.com/rss/)는 HTTPS 주소로 요청한다.
+
+| 출처 | 기본 탐색 분야 |
+| --- | --- |
+| [kisa-reports](https://www.boho.or.kr/kr/rss.do?bbsId=B0000127) | 보안 |
+| [asec](https://asec.ahnlab.com/ko/feed/) | 보안 |
+| [et-security](https://rss.etnews.com/04045.xml) | 보안 |
+| [jpcert](https://www.jpcert.or.jp/rss/jpcert.rdf) | 보안 |
+| [google-security](https://blog.google/security/rss/) | 보안 |
+| [securityweek](https://www.securityweek.com/feed/) | 보안 |
+| [hacker-news](https://feeds.feedburner.com/TheHackersNews) | 보안 |
+| [ms-security](https://www.microsoft.com/en-us/security/blog/feed/) | 보안 |
+| [et-it](https://rss.etnews.com/03.xml) | IT |
+| [et-ai](https://rss.etnews.com/04046.xml) | IT |
+| [kakao-tech](https://tech.kakao.com/feed) | IT |
+| [naver-d2](https://d2.naver.com/d2.atom) | IT |
+| [woowa](https://techblog.woowahan.com/feed/) | IT |
+| [ars](https://feeds.arstechnica.com/arstechnica/index) | IT |
+| [github-blog](https://blog.github.com/feed/) | IT |
+| [github-changelog](https://blog.github.com/changelog/feed/) | IT |
+| [openai](https://openai.com/news/rss.xml) | IT |
+| [google-ai](https://blog.google/innovation-and-ai/technology/ai/rss/) | IT |
+| [dotnet](https://devblogs.microsoft.com/dotnet/feed/) | IT |
+| [aws](https://aws.amazon.com/about-aws/whats-new/recent/feed/) | IT |
+| [gcp](https://docs.cloud.google.com/feeds/gcp-release-notes.xml) | IT |
+
+기본 탐색 분야는 검토 순서에만 사용한다. 보안 사안은 어느 출처에서 발견해도 보안으로 다룬다. 출처별 응답 상태와 최신 날짜를 분리한다. 보고서/가이드는 한국 날짜로 판단하고 JPCERT 주간 항목과 Google Cloud 변경 공지는 개별 앵커를 유지한다. 전자신문 분야 간 같은 URL은 한 번만 검토한다. 각 출처의 elapsed_ms는 요청과 파싱 시간이며 전체 수집 대기는 30초, 동시 작업 수는 최대 12다. 속보는 11개 기존 출처와 45초 사전 검사만 사용한다.
+
+## 매체별 확인과 제한
+
+- [Google 보안 공식 블로그](https://blog.google/security/)에서 연결한 [RSS](https://blog.google/security/rss/)를 사용한다. 종전 FeedBurner는 4월에 정체됐다. 최신 날짜가 관측일보다 30일 넘게 오래되면 StaleGoogleFeed로 표시하고 공식 사이트 검색을 추가한다. [카카오 기술 블로그](https://tech.kakao.com/)의 고정 [RSS](https://tech.kakao.com/feed)는 끝 슬래시 없이 요청한다.
+- [디지털데일리](https://www.ddaily.co.kr/)는 상시 사용할 공식 피드와 재사용 허가를 확인하지 못했다. [지디넷코리아](https://zdnet.co.kr/)의 공개 피드는 작동하지만 [약관 제9조](https://zdnet.co.kr/member/teamservice.php)의 배포와 인용 제한을 적용한다. [연합뉴스 RSS](https://www.yna.co.kr/rss/index)의 이용 범위와 발행사의 콘텐츠 이용 고지를 따른다. 매체별 공개 검색으로 기관 발표의 존재를 확인하고 독립 원문만 근거로 사용한다.
+- [CISA 추가 권고](https://www.cisa.gov/cybersecurity-advisories)는 XML이 403을 반환해 공개 검색으로 보완한다. KEV는 기존대로 수집한다. 실제 확인·제한·실패 기록은 [편집 가이드](EDITORIAL-GUIDE.md)를 따른다.

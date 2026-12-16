@@ -3,14 +3,19 @@
 import argparse
 import json
 import sys
+import tempfile
+import shutil
+import sqlite3
+from contextlib import closing
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from urgent_collector import KST, UTC, MAX_ITEMS, scan_feeds
+from urgent_collector import FEEDS, KST, UTC, MAX_ITEMS, scan_feeds
 from src.editorial import briefing_window
+from src.trends import WEEKLY
 
 OUTPUT_BYTES = 2 * 1024 * 1024
-DATE_ONLY = {"cisa-kev": UTC, "kisa": KST, "pipc": KST}
+DATE_ONLY = {"kisa-reports": KST, "cisa-kev": UTC, "kisa": KST, "pipc": KST}
 
 
 def window_status(source, stamp, start, end):
@@ -27,7 +32,74 @@ def window_status(source, stamp, start, end):
     return "in_window" if stamp > start else "older_than_window"
 
 
-def collect(path, day, slot, now):
+def recent_mix(path, cutoff):
+    """Count each canonical daily issue once, excluding digests and incomplete editions."""
+    counts = {"security": 0, "it": 0, "unclassified": 0}
+    if not path.exists():
+        return counts
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as reader:
+        tables = {row[0] for row in reader.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"deliveries", "editorial_events"} <= tables:
+            return counts
+        classified = "editorial_assessments" in tables
+        data = "a.data" if classified else "NULL"
+        join = ("LEFT JOIN editorial_assessments a USING(delivery,step,event)" if classified else "")
+        bounds = tuple(t.strftime("daily:%Y-%m-%d:%H%M") for t in (cutoff - timedelta(days=7), cutoff))
+        rows = reader.execute(f"""SELECT e.event, {data} FROM editorial_events e {join}
+            WHERE e.delivery > ? AND e.delivery <= ? AND e.step='card' AND e.mode <> 'digest'
+            AND e.delivery IN (SELECT event FROM deliveries WHERE revision IN ('card','report')
+                AND status='sent' AND message_id IS NOT NULL GROUP BY event HAVING count(*)=2)""", bounds)
+        topics = {}
+        for event, raw in rows:
+            topic = json.loads(raw or "{}").get("topic", "unclassified")
+            if topic == "security" or topics.get(event, "unclassified") == "unclassified":
+                topics[event] = topic
+        for topic in topics.values():
+            counts[topic] += 1
+    return counts
+
+
+SEARCH_SITES = {
+    "디지털데일리": "www.ddaily.co.kr",
+    "지디넷코리아": "zdnet.co.kr",
+    "연합뉴스": "www.yna.co.kr",
+    "CISA": "www.cisa.gov/cybersecurity-advisories",
+}
+
+
+def search_tasks(sources, start, end):
+    sites = SEARCH_SITES.copy()
+    if sources.get("google-security", {}).get("status") != "ok":
+        sites["Google Security"] = "blog.google/security"
+    return [{"outlet": name, "query": f"site:{domain} (보안 OR AI OR 클라우드 OR security OR release) "
+             f"after:{(start.astimezone(KST).date() - timedelta(days=1))} "
+             f"before:{(end.astimezone(KST).date() + timedelta(days=1))}"}
+            for name, domain in sites.items()]
+
+
+def write_pages(articles):
+    """Return a manifest only when the entire private snapshot has been written."""
+    directory = Path(tempfile.mkdtemp(prefix="brief-pages-"))
+    pages = []
+    try:
+        for offset in range(0, len(articles), MAX_ITEMS):
+            rows = articles[offset:offset + MAX_ITEMS]
+            path = directory / f"page-{len(pages) + 1:04d}.json"
+            payload = json.dumps(rows).encode()
+            if len(payload) > OUTPUT_BYTES:
+                raise ValueError("page exceeds output budget")
+            with path.open("xb") as stream:
+                stream.write(payload)
+            pages.append({"file": str(path), "count": len(rows)})
+        if not pages:
+            directory.rmdir()
+        return pages
+    except Exception:
+        shutil.rmtree(directory)
+        raise
+
+
+def collect(path, day, slot, now, *, weekly=False, pages=False):
     window = briefing_window(path, day, slot, include_basis=True)
     cutoff = datetime.fromisoformat(window["cutoff"])
     start = datetime.fromisoformat(window["start"]) if window["start"] else cutoff - timedelta(hours=24)
@@ -35,11 +107,20 @@ def collect(path, day, slot, now):
     if end <= start:
         raise ValueError("collection window has not started")
     sources, articles = {}, []
-    for source, (batch, stats) in scan_feeds(now, daily=True).items():
+    seen_urls = set()
+    for source, (batch, stats) in scan_feeds(now, daily=True, weekly=weekly).items():
         latest = stats.get("latest")
         status = "failed" if batch is None else "partial" if stats.get("partial") else "ok"
         selected = {}
+        duplicates = 0
         for item in batch or ():
+            if source in ("github-trending", WEEKLY):
+                key = item["url"].casefold()
+                if key in seen_urls or key in selected:
+                    duplicates += 1
+                    continue
+                selected[key] = {**item, "window_status": "verify_release_date", "eligible_at": None}
+                continue
             timestamps = [datetime.fromisoformat(item[field]) for field in ("published", "updated") if item[field]]
             eligible = [(stamp, value) for stamp in timestamps
                         if (value := window_status(source, stamp, start, end))
@@ -47,25 +128,40 @@ def collect(path, day, slot, now):
             if eligible:
                 stamp, discovery = max(eligible)
                 key = item["url"]
+                if key in seen_urls:
+                    duplicates += 1
+                    continue
+                if key in selected:
+                    duplicates += 1
                 if key not in selected or stamp.isoformat() > selected[key]["eligible_at"]:
                     selected[key] = {**item, "window_status": discovery, "eligible_at": stamp.isoformat()}
-        ordered = sorted(selected.values(), key=lambda row: (row["eligible_at"], row["url"]), reverse=True)
-        if len(ordered) > MAX_ITEMS:
-            status = "partial"
-        articles.extend(ordered[:MAX_ITEMS])
+        ordered = sorted(selected.values(), key=lambda row: (row["eligible_at"] or "", row["url"]), reverse=True)
+        seen_urls.update(item["url"] for item in ordered)
+        articles.extend(ordered)
         sources[source] = {
             "status": status,
             "error": stats.get("error"),
             "http": stats.get("http"),
+            "elapsed_ms": stats.get("elapsed_ms"),
             "latest": latest["utc"] if latest else None,
             "freshness": (window_status(source, datetime.fromisoformat(latest["utc"]), start, end)
                           if status != "failed" and latest else "unknown"),
             "parsed": stats.get("parsed", 0),
-            "selected": min(len(selected), MAX_ITEMS),
-            "omitted": max(0, len(selected) - MAX_ITEMS),
+            "duplicates": duplicates,
+            "selected": len(selected),
+            "omitted": 0,
+            "parse_partial": stats.get("partial", 0),
         }
-    articles.sort(key=lambda item: (item["eligible_at"], item["url"]), reverse=True)
-    bounded, remaining = [], OUTPUT_BYTES - 16384
+    articles.sort(key=lambda item: (item["source"] in FEEDS, item.get("category") not in {"discovery", "it"},
+                                    item["eligible_at"] or "", item["url"]), reverse=True)
+    result = {"start": start.isoformat(), "cutoff": cutoff.isoformat(), "observed_at": now.isoformat(),
+              "effective_end": end.isoformat(), "window_basis": window["window_basis"],
+              "recent_7d_unique": recent_mix(path, cutoff), "sources": sources,
+              "search_tasks": search_tasks(sources, start, end), "eligible_count": len(articles)}
+    if pages:
+        result["pages"] = write_pages(articles)
+        return result
+    bounded, remaining = [], OUTPUT_BYTES - 32768
     for item in articles:
         size = len(json.dumps(item)) + 2
         if size <= remaining:
@@ -76,9 +172,10 @@ def collect(path, day, slot, now):
             row["status"] = "partial"
             row["omitted"] += 1
             row["selected"] -= 1
-    return {"start": start.isoformat(), "cutoff": cutoff.isoformat(), "observed_at": now.isoformat(),
-            "effective_end": end.isoformat(), "window_basis": window["window_basis"],
-            "sources": sources, "articles": bounded}
+    if len(bounded) < len(articles):
+        result["warning"] = "Output truncated. Collect with --pages for the complete snapshot."
+    result["articles"] = bounded
+    return result
 
 
 def main():
@@ -86,12 +183,14 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=Path, default=STATE)
+    parser.add_argument("--pages", action="store_true", help="Write private JSON pages and print their manifest")
+    parser.add_argument("--weekly", action="store_true", help="Also inspect GitHub Trending weekly")
     parser.add_argument("date", type=date.fromisoformat)
     parser.add_argument("slot", choices=["0730", "1300"])
     args = parser.parse_args()
     try:
-        result = collect(args.state, args.date, args.slot, datetime.now(UTC))
-    except ValueError as error:
+        result = collect(args.state, args.date, args.slot, datetime.now(UTC), weekly=args.weekly, pages=args.pages)
+    except (ValueError, OSError) as error:
         parser.error(str(error))
     print(json.dumps(result))
     return 2 if any(row["status"] != "ok" for row in result["sources"].values()) else 0

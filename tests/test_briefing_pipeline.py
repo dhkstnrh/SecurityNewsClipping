@@ -41,7 +41,7 @@ class BriefingPipelineTest(unittest.TestCase):
             self.assertEqual(list(db.iterdump()), before)
         self.assertEqual(run["start"], "2026-12-11T13:00:00+09:00")
         self.assertEqual([item["title"] for item in run["articles"]], ["Research report"])
-        self.assertEqual(len(run["sources"]), 11)
+        self.assertEqual(len(run["sources"]), 13 + len(collector.DAILY_FEEDS))
         self.assertEqual(run["sources"]["boannews"]["freshness"], "after_window")
         self.assertEqual(run["sources"]["kisa"]["status"], "failed")
 

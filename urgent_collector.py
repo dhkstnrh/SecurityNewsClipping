@@ -43,7 +43,37 @@ FEEDS = {
     **{source: ("official", origin + path + "?" + query)
        for source, (origin, path, _, query) in BOARDS.items()},
 }
+# Fixed editorial discovery endpoints. These never enter the urgent queue.
+DAILY_FEEDS = {
+    "kisa-reports": ("security", "https://www.boho.or.kr/kr/rss.do?bbsId=B0000127"),
+    "asec": ("security", "https://asec.ahnlab.com/ko/feed/"),
+    "et-security": ("security", "https://rss.etnews.com/04045.xml"),
+    "jpcert": ("security", "https://www.jpcert.or.jp/rss/jpcert.rdf"),
+    "google-security": ("security", "https://blog.google/security/rss/"),
+    "securityweek": ("security", "https://www.securityweek.com/feed/"),
+    "hacker-news": ("security", "https://feeds.feedburner.com/TheHackersNews"),
+    "ms-security": ("security", "https://www.microsoft.com/en-us/security/blog/feed/"),
+    "et-it": ("it", "https://rss.etnews.com/03.xml"),
+    "et-ai": ("it", "https://rss.etnews.com/04046.xml"),
+    "kakao-tech": ("it", "https://tech.kakao.com/feed"),
+    "naver-d2": ("it", "https://d2.naver.com/d2.atom"),
+    "woowa": ("it", "https://techblog.woowahan.com/feed/"),
+    "ars": ("it", "https://feeds.arstechnica.com/arstechnica/index"),
+    "github-blog": ("it", "https://blog.github.com/feed/"),
+    "github-changelog": ("it", "https://blog.github.com/changelog/feed/"),
+    "openai": ("it", "https://openai.com/news/rss.xml"),
+    "google-ai": ("it", "https://blog.google/innovation-and-ai/technology/ai/rss/"),
+    "dotnet": ("it", "https://devblogs.microsoft.com/dotnet/feed/"),
+    "aws": ("it", "https://aws.amazon.com/about-aws/whats-new/recent/feed/"),
+    "gcp": ("it", "https://docs.cloud.google.com/feeds/gcp-release-notes.xml"),
+}
 ARTICLE_HOSTS = {
+    **{key: {urlsplit(url).hostname} for key, (_, url) in DAILY_FEEDS.items()},
+    **{key: {"www.etnews.com"} for key in ("et-security", "et-it", "et-ai")},
+    "google-security": {"blog.google", "security.googleblog.com"},
+    "hacker-news": {"thehackernews.com"},
+    "ms-security": {"www.microsoft.com", "techcommunity.microsoft.com"},
+    "ars": {"arstechnica.com"},
     "msrc": {"msrc.microsoft.com"},
     "cert-eu": {"cert.europa.eu"},
     "github": {"github.com"},
@@ -136,16 +166,22 @@ def make_item(source, source_id, kind, url, title, details, published, updated, 
             or parsed.username is not None or parsed.port not in {None, 443, 80}):
         return None
     allowed_query = {
+        "kisa-reports": ("bbsId", "menuNo", "nttId"),
         "kisa": ("bbsId", "menuNo", "nttId"),
         "pipc": ("bbsId", "mCode", "nttId"),
         "cisa-kev": ("search",),
-        "boannews": ("idx",), "dailysecu": ("idxno",),
+        "boannews": ("idx", "idxno") if daily else ("idx",), "dailysecu": ("idxno",),
         "cisco": ("advisoryId",), "fortinet": ("id",),
     }.get(source, ())
     query = parse_qs(parsed.query)
     kept = [(key, values[0]) for key in allowed_query if len(values := query.get(key, [])) == 1
             and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", values[0])]
-    url = parsed._replace(scheme="https", netloc=parsed.hostname, query=urlencode(kept), fragment="").geturl()
+    if source == "kisa-reports" and (dict(kept).get("bbsId") != "B0000127" or not dict(kept).get("nttId")):
+        return None
+    fragment = parsed.fragment if source == "gcp" and re.fullmatch(r"[A-Za-z]+_\d{1,2}_\d{4}", parsed.fragment) else ""
+    if source == "jpcert" and parsed.path.startswith("/wr/") and re.fullmatch(r"\d{1,4}", parsed.fragment):
+        fragment = parsed.fragment
+    url = parsed._replace(scheme="https", netloc=parsed.hostname, query=urlencode(kept), fragment=fragment).geturl()
     if len(url) > 1024:
         return None
     title, details = clean(title), clean(details)
@@ -438,7 +474,7 @@ def parse_feed(source, kind, body, now, stats=None, deadline=None, *, daily=Fals
                 continue
             fields.setdefault(key, "".join(node.itertext()).strip() or node.get("href", ""))
         url = fields.get("link", "")
-        fallback = KST if kind == "news" else UTC if source == "cisco" else None
+        fallback = KST if kind == "news" or source == "kisa-reports" else UTC if source == "cisco" else None
         pubdate = fields.get("pubDate") or fields.get("published") or fields.get("date")
         if source == "cert-eu" and pubdate:
             pubdate = re.sub(r" (CEST|CET)$", lambda m: " +0200" if m[1] == "CEST" else " +0100", pubdate)
@@ -486,7 +522,7 @@ def download(url, deadline=None, timeout=8, *, max_bytes=None, direct=False):
 
 
 def fetch(source, now, details=False, telemetry=None, deadline=None, *, daily=False):
-    kind, url = FEEDS[source]
+    kind, url = DAILY_FEEDS[source] if daily and source in DAILY_FEEDS else FEEDS[source]
     if daily and kind == "github":
         url = url.replace("&severity=critical", "")
     stats = {"source": source, "http": None, "parsed": 0, "latest": None}
@@ -500,8 +536,14 @@ def fetch(source, now, details=False, telemetry=None, deadline=None, *, daily=Fa
         if not daily and kind != "kev" and len(items) > MAX_ITEMS:
             stats["partial"] = stats.get("partial", 0) + len(items) - MAX_ITEMS
             del items[MAX_ITEMS:]
+        if source in DAILY_FEEDS and len(items) < stats["parsed"]:
+            stats["partial"] = stats.get("partial", 0) + stats["parsed"] - len(items)
+            if not items:
+                raise ValueError("feed has no usable entries")
         if not stats["parsed"] or stats["latest"] is None:
             raise ValueError("feed has no dated entries")
+        if source == "google-security" and datetime.fromisoformat(stats["latest"]["utc"]) < now - timedelta(days=30):
+            stats.update(partial=1, error="StaleGoogleFeed")
         stats["matched_before_lookback"] = len(items)
         print(f"{source}: HTTP {stats['http']}, {len(body)} bytes, {len(items)} matched", file=sys.stderr)
         return items
@@ -645,16 +687,32 @@ def source_health(db, telemetry, now):
     return changes
 
 
-def scan_feeds(now, details=False, *, daily=False):
+def scan_feeds(now, details=False, *, daily=False, weekly=False):
     deadline = monotonic() + SCAN_SECONDS
+    extra = {}
+    if daily:
+        from src import trends
+        extra.update(trends.DAILY)
+        if weekly:
+            extra[trends.WEEKLY] = trends.TRENDING + "?since=weekly"
 
-    def fetch_with_stats(source):
+    def read_source(source):
+        if source in extra:
+            return trends.fetch(source, extra[source], now, deadline)
         observed = {}
         batch = fetch(source, now, details, observed, deadline, daily=daily)
         return batch, observed.get(source, {"error": "MissingTelemetry"})
 
-    completed = bounded_map(FEEDS, fetch_with_stats, deadline, len(FEEDS))
-    return {source: completed.get(source, (None, {"error": "ScanDeadline"})) for source in FEEDS}
+    def fetch_with_stats(source):
+        started = monotonic()
+        batch, stats = read_source(source)
+        if daily:
+            stats["elapsed_ms"] = round((monotonic() - started) * 1000)
+        return batch, stats
+
+    sources = [*FEEDS, *(DAILY_FEEDS if daily else ()), *extra]
+    completed = bounded_map(sources, fetch_with_stats, deadline, 12 if daily else len(FEEDS))
+    return {source: completed.get(source, (None, {"error": "ScanDeadline"})) for source in sources}
 
 
 def cleanup_preview(path, now):

@@ -2,7 +2,23 @@
 import re
 from collections import Counter
 
-from src.editorial import LINK, assessment, direct_link
+from src.editorial import LINK, assessment, direct_link, original_link
+
+
+def validate_search_log(text):
+    footer = text.replace("\r\n", "\n").rpartition("\n## 수집 상태\n")[2]
+    for outlet in ("디지털데일리", "지디넷코리아", "연합뉴스", "CISA"):
+        prefix = f"- {outlet} · "
+        entries = [line[len(prefix):] for line in footer.splitlines() if line.startswith(prefix)]
+        if len(entries) != 1:
+            raise ValueError(f"missing or duplicate search result for {outlet}")
+        status, _, detail = entries[0].partition(" · ")
+        if status not in ("확인", "없음", "제한", "실패") or not detail.strip():
+            raise ValueError(f"invalid search result for {outlet}")
+        if status == "확인":
+            if not original_link(detail) or re.search(r"(?:ddaily\.co|zdnet\.co|yna\.co)\.kr", detail, re.I):
+                raise ValueError("confirmed coverage requires an independent primary announcement")
+
 
 REGIONS = {"국내": "🇰🇷 국내", "해외": "🌐 해외"}
 TYPES = {"사고": "🚨 사고", "취약점": "🐛 취약점", "연구": "🔬 연구", "AI": "🤖 AI",
@@ -49,17 +65,22 @@ def events(card):
 def render(card):
     items = {item["event"].lower(): item for item in events(card)}
     fields = []
+    security_count = sum(item.get("topic") != "it" for item in items.values())
     grades = []
     for index, field in enumerate(card["fields"], 1):
         item = items.get(field["event"].lower())
         if not item:
             raise ValueError("missing mobile event")
+        if item.get("topic") == "it" and index <= security_count:
+            raise ValueError("show security highlights before supplementary IT")
         lines = field["value"].splitlines()
         if (len(lines) not in (3, 4) or any(not re.fullmatch(r"• .+[.!?。]", line) or
                 re.search(r"[.!?。]\s+\S", line) for line in lines[:-1])
                 or not lines[-1].startswith("• ") or not LINK.fullmatch(lines[-1][2:])
                 or not direct_link(lines[-1]) or len(LINK.findall(field["value"])) != 1):
             raise ValueError("use two or three sentences and one direct link")
+        if item.get("topic") == "it" and not original_link(lines[-1]):
+            raise ValueError("IT highlight requires original announcement")
         name = field["name"]
         if not isinstance(name, str) or not name.strip() or "\n" in name:
             raise ValueError("invalid mobile headline")
@@ -81,7 +102,14 @@ def render(card):
 def validate_mobile_report(card, text):
     items = events(card)
     counts = Counter(item["region"] for item in items)
-    groups = Counter((item["region"], item["category"]) for item in items)
+    security = [item for item in items if item.get("topic") != "it"]
+    it = [item for item in items if item.get("topic") == "it"]
+    if len(it) > 2:
+        raise ValueError("at most two supplementary IT issues")
+    if items != security + it:
+        raise ValueError("place security coverage before IT")
+    security_counts = Counter(item["region"] for item in security)
+    groups = Counter((item.get("topic", "security"), item["region"], item["category"]) for item in items)
     text = text.replace("\r\n", "\n")
     header, marker, rest = text.partition("\n## 📌 핵심\n")
     body, footer, details = rest.rpartition("\n## 수집 상태\n")
@@ -102,8 +130,15 @@ def validate_mobile_report(card, text):
             elif line.startswith("### "):
                 category = line
         area, kind = item["region"], item["category"]
-        if (region != f"## {REGIONS[area]} ({counts[area]}건)"
-                or category != f"### {TYPES[kind]} ({groups[area, kind]}건)"):
+        topic = item.get("topic", "security")
+        group_size = groups[topic, area, kind]
+        if topic == "it":
+            expected_region = f"## 주요 IT 동향 ({len(it)}건)"
+            expected_category = f"### {REGIONS[area]} · {TYPES[kind]} ({group_size}건)"
+        else:
+            expected_region = f"## {REGIONS[area]} ({security_counts[area]}건)"
+            expected_category = f"### {TYPES[kind]} ({group_size}건)"
+        if region != expected_region or category != expected_category:
             raise ValueError("incorrect region, type or count")
         issue = re.split(r"(?m)^#{2,3} ", section)[0]
         lines = issue.splitlines()
@@ -111,6 +146,8 @@ def validate_mobile_report(card, text):
                 or not lines[1].endswith(" · " + badge(item)) or "🔍 개요" not in issue or "🔗 원문" not in issue
                 or not direct_link(issue.split("🔗 원문", 1)[1])):
             raise ValueError("missing publication context, overview or evidence")
+        if topic == "it" and ("사용자 영향" not in issue or not original_link(issue.split("🔗 원문", 1)[1])):
+            raise ValueError("IT coverage requires user impact and original announcement")
         required = {"사고": ("📊 피해", "🛠️ 대응", "⚠️ 2차 피해"),
                     "취약점": ("영향 버전", "실제 악용", "패치"),
                     "연구": ("방법", "분모", "한계", "실무 영향"),

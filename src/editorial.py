@@ -28,6 +28,21 @@ def direct_link(text):
     return False
 
 
+def original_link(text):
+    for label, url in LINK.findall(text):
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").rstrip(".").lower()
+        if host in {"news.hada.io", "feeds.feedburner.com"}:
+            continue
+        if host in {"github.com", "www.github.com"} and (
+            parsed.path.startswith("/trending") or len(parsed.path.strip("/").split("/")) <= 2
+        ):
+            continue
+        if direct_link(f"[{label}]({url})"):
+            return True
+    return False
+
+
 def assessment(item):
     """Validate optional evidence and normalize the published event changes."""
     evidence = item.get("importance")
@@ -127,6 +142,18 @@ def manifest(card, *, official=False):
             raise ValueError("invalid canonical title")
         normalized = "".join(ch for ch in unicodedata.normalize("NFKC", title).casefold() if ch.isalnum())
         metadata = assessment(item)
+        topic = item.get("topic", "security")
+        if topic not in ("security", "it"):
+            raise ValueError("invalid editorial topic")
+        if topic == "it":
+            if (card.get("layout") != "mobile" or item.get("category") not in ("AI", "동향")
+                    or item.get("immediate_action") or not original_link(summary)
+                    or not metadata.get("changes")
+                    or any(not original_link(change["source"]) for change in metadata["changes"])
+                    or any(row["level"] in ("limited", "high") for key, row in metadata.get("importance", {}).items()
+                           if key in ("damage", "exploitation"))):
+                raise ValueError("IT coverage requires a primary announcement without security impact")
+        metadata["topic"] = topic
         if card.get("layout") == "mobile" and mode != "digest":
             metadata["publication_status"] = item["status"]
             if item.get("immediate_action"):
@@ -301,7 +328,7 @@ def validate_report_layout(report, *, has_updates):
     issues = []
     for index, line in enumerate(lines):
         if line.startswith("## "):
-            region = REGION.fullmatch(line) is not None
+            region = bool(REGION.fullmatch(line) or re.fullmatch(r"## 주요 IT 동향 \(\d+건\)", line))
             category = False
         elif line.startswith("### "):
             category = region and re.fullmatch(r"### .+ \(\d+건\)", line) is not None
