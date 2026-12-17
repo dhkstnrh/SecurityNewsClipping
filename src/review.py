@@ -19,7 +19,7 @@ FALLBACK = {"xint": "xint.io/blog", "theori": "theori.io/blog",
 
 def required(sources):
     sites = SITES.copy()
-    if sources["google-security"][0] != "ok":
+    if sources.get("google-security", ("failed",))[0] != "ok":
         sites["Google Security"] = "blog.google/security"
     for key, domain in FALLBACK.items():
         if key in sources and sources[key][0] != "ok":
@@ -76,7 +76,7 @@ def scheduled(card, now, daily, report=None):
                 check(all(type(x) is int and x >= 0 for x in (parsed, duplicates, selected)))
                 check(latest is None or datetime.fromisoformat(latest).tzinfo)
         searches = card["searches"]
-        check(set(sites) <= set(searches) and len(searches) <= 100)
+        check(isinstance(searches, dict) and set(sites) <= set(searches) and len(searches) <= 100)
         for name, row in searches.items():
             phrase(name, 160)
             check(not name.startswith("feed:"))
@@ -141,6 +141,7 @@ def metadata(item, data):
         if identity["exploitation"] == "악용 확인":
             check(item["importance"]["exploitation"]["level"] in ("limited", "high"))
     if "analysis_of" in item:
+        check(item["analysis_of"].lower() in item["review"]["prior"].lower())
         check(KEY.fullmatch(item["analysis_of"]) and item.get("status") == "update"
               and item.get("mode", "update") == "update" and item.get("topic", "security") == "security")
         change, = [c for c in item["changes"] if c["field"] == "defensive-analysis"]

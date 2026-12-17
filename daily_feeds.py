@@ -13,6 +13,7 @@ from pathlib import Path
 from urgent_collector import FEEDS, KST, UTC, MAX_ITEMS, scan_feeds
 from src.editorial import briefing_window
 from src.trends import WEEKLY
+from src.review import SITES, required
 from src.checkpoints import prior_checks, BACKFILL, OVERLAP
 
 OUTPUT_BYTES = 2 * 1024 * 1024
@@ -59,8 +60,6 @@ def recent_mix(path, cutoff):
             counts[topic] += 1
     return counts
 
-
-from src.review import SITES, required
 
 SEARCH_SITES = SITES.copy()
 

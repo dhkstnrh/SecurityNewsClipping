@@ -48,6 +48,7 @@ class ReviewTests(unittest.TestCase):
 
     def test_failed_feed_fallback_and_private_log(self):
         import daily_feeds
+        self.assertIn("Google Security", review.required({}))
         tasks = daily_feeds.search_tasks({"google-security": {"status": "ok"},
                                          "xint": {"status": "failed"}, "oracle": {"status": "partial"}},
                                         self.now - timedelta(days=1), self.now)
@@ -79,6 +80,7 @@ class ReviewTests(unittest.TestCase):
         self.item["importance"]["damage"]["level"] = "high"
         key = self.item["event"]
         self.save(key, "alert")
+        self.item["review"]["prior"] = key + " alert"
         self.item.update(status="update", revision="analysis", analysis_of="alert",
                          changes=[dict(kind="other", field="defensive-analysis", before=None,
                                        after="고객에게 문자로 전달된 링크를 공식 앱에서 재확인한다",
