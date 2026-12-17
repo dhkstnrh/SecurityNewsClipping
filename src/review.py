@@ -11,7 +11,8 @@ SITES = {"S2W": "s2w.inc", "Mandiant": "cloud.google.com/blog/topics/threat-inte
 CVE = re.compile(r"\bCVE-\d{4}-\d{4,}\b", re.I)
 
 
-FALLBACK = {"xint": "xint.io/blog", "theori": "theori.io/blog",
+FALLBACK = {"cert-eu": "cert.europa.eu/publications/security-advisories",
+            "xint": "xint.io/blog", "theori": "theori.io/blog",
             "project-zero": "projectzero.google", "talos": "blog.talosintelligence.com",
             "unit42": "unit42.paloaltonetworks.com", "wiz": "wiz.io/blog",
             "oracle": "oracle.com/security-alerts", "apple-security": "security.apple.com/blog"}

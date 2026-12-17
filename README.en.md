@@ -36,6 +36,8 @@ python3 -m venv .venv
 - `Candidates` can be zero. The preview lists up to three unreviewed titles.
 - If a source fails even partially, the scan exits with code 2. Check `Source issues` and the [troubleshooting guide](docs/TROUBLESHOOTING.md).
 
+Daily collection corrects one obsolete Oracle link from April 2016. CERT-EU logs each attempt and retries once on selected transient errors with at least three seconds left. Failed or partial results from either feed trigger official-site search tasks and a daily recheck covering up to seven days. See [retry limits and coverage](docs/AUTOMATION.md#feed-recovery).
+
 ## Optional Discord delivery
 
 Publish Korean briefings at 07:30 and 13:00 KST and urgent alerts as needed. See a [sample card](examples/card.json) and [full report](examples/report.md).

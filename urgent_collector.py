@@ -14,7 +14,7 @@ from queue import Empty, Queue
 from threading import Thread
 from time import monotonic
 from urllib.parse import parse_qs, urlencode, urlsplit
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
 from xml.etree import ElementTree
@@ -503,6 +503,15 @@ def parse_feed(source, kind, body, now, stats=None, deadline=None, *, daily=Fals
             pubdate = re.sub(r" (CEST|CET)$", lambda m: " +0200" if m[1] == "CEST" else " +0100", pubdate)
         published = timestamp(pubdate, fallback)
         updated = timestamp(fields.get("updated") or fields.get("modified"), fallback)
+        # The Oracle archive maps this one obsolete feed link to the canonical advisory.
+        # Never request the legacy host or grant it general permission.
+        if (source == "oracle" and fields.get("guid") == "CPUApr2016"
+                and fields.get("title") == "Oracle Critical Patch Update Advisory - April 2016"
+                and published == datetime(2016, 4, 19, 19, 30, 54, tzinfo=UTC)
+                and url == "http://www-content.oracle.com/technetwork/security-advisory/cpuapr2016v3-2985753.html"):
+            url = "https://www.oracle.com/security-alerts/cpuapr2016v3.html"
+            if stats is not None:
+                stats["archive_rewrites"] = stats.get("archive_rewrites", 0) + 1
         record_entry(stats, fields.get("title"), published, updated)
         try:
             yield make_item(source, fields.get("guid") or fields.get("id") or url, kind, url,
@@ -517,7 +526,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def download(url, deadline=None, timeout=8, *, max_bytes=None, direct=False):
+def download(url, deadline=None, timeout=8, *, max_bytes=None, direct=False, trace=None):
     if max_bytes is None:
         max_bytes = MAX_BYTES
     deadline = deadline or (monotonic() + timeout)
@@ -532,16 +541,48 @@ def download(url, deadline=None, timeout=8, *, max_bytes=None, direct=False):
     handlers = [NoRedirect()]
     if direct:
         handlers.append(ProxyHandler({}))
+    if trace is not None:
+        trace["phase"] = "open"
     with build_opener(*handlers).open(request, timeout=min(timeout, remaining)) as response:
+        if trace is not None:
+            trace.update(phase="read", http=response.status)
         body = bytearray()
         while monotonic() < deadline:
             chunk = response.read1(min(65536, max_bytes + 1 - len(body)))
             if not chunk:
                 return response.status, bytes(body)
             body.extend(chunk)
+            if trace is not None:
+                trace["bytes"] = len(body)
             if len(body) > max_bytes:
                 raise ValueError("feed exceeds limit")
         raise TimeoutError("feed deadline")
+
+
+def cert_download(url, deadline, stats):
+    """One repeat for a transient GET, within the original scan deadline."""
+    stop = deadline if deadline is not None else monotonic() + SCAN_SECONDS
+    attempts = stats["attempts"] = []
+    for timeout in (14, 8):
+        start = monotonic()
+        trace = {"phase": "open"}
+        attempts.append(trace)
+        try:
+            result = download(url, min(stop, start + timeout), timeout, trace=trace)
+            trace.update(phase="complete", http=result[0], bytes=len(result[1]))
+            return result
+        except (TimeoutError, URLError, ConnectionResetError) as exc:
+            cause = getattr(exc, "reason", exc)
+            trace["error"] = type(cause).__name__
+            transient = isinstance(cause, (TimeoutError, ConnectionResetError))
+            if isinstance(exc, HTTPError):
+                trace["http"] = exc.code
+                transient = exc.code in (502, 503, 504) and "Retry-After" not in (exc.headers or {})
+                exc.close()
+            if len(attempts) != 1 or not transient or stop - monotonic() < 3:
+                raise
+        finally:
+            trace["elapsed_ms"] = round((monotonic() - start) * 1000)
 
 
 def fetch(source, now, details=False, telemetry=None, deadline=None, *, daily=False, since=None):
@@ -552,8 +593,10 @@ def fetch(source, now, details=False, telemetry=None, deadline=None, *, daily=Fa
     try:
         if source == "msrc":
             stats["http"], body = download(url, deadline, max_bytes=MSRC_BYTES)
+        elif source == "cert-eu":
+            stats["http"], body = cert_download(url, deadline, stats)
         else:
-            stats["http"], body = download(url, deadline, 14 if source == "cert-eu" else 8) if deadline else download(url)
+            stats["http"], body = download(url, deadline, 8) if deadline else download(url)
         stats["bytes"] = len(body)
         parse_deadline = deadline - 1 if deadline and kind == "official" else deadline
         parsed = parse_feed(source, kind, body, now, stats, parse_deadline, daily=daily)
@@ -620,7 +663,7 @@ def fetch(source, now, details=False, telemetry=None, deadline=None, *, daily=Fa
             if source == "msrc":
                 stats["near_limit"] = stats["parsed"] >= MSRC_ROWS * .8 or stats.get("bytes", 0) >= MSRC_BYTES * .8 or bool(stats.get("limit"))
             telemetry[source] = stats
-        if details:
+        if details or (source == "cert-eu" and (stats.get("error") or len(stats["attempts"]) > 1)):
             print(json.dumps({key: value for key, value in stats.items() if key != "latest"}), file=sys.stderr)
 
 

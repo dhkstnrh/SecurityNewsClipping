@@ -70,10 +70,18 @@
 
 출처별 확인 시각과 양쪽 영수증 완료 시각은 source_checks로 관리한다. 파싱 정상인 출처는 이전 마감에서 2시간 겹쳐 확인하고 실패·부분 출처는 직전 성공까지 추가로 최대 7일을 재검토한다. 장부가 없는 첫 실행은 기본 24시간이며 월요일 주말 범위를 유지한다. RSS 최저 시각은 완전성 증명이 아니다. GitHub 권고 정기 조회는 갱신 내림차순 50건씩 최대 5페이지이며 반복·역순·오류·마감은 부분 결과다. MSRC는 행 또는 바이트 예산 80%부터 경고한다. 제한 초과는 limited로 표시하며 속보의 연속 장애와 구분한다. 출처의 권한 제한을 우회하지 않는다.
 
-카카오 기술 블로그와 Google Cloud는 자정에 집중되는 발행 시각을 고려해 24시간을 겹쳐 재검토한다. 실제 발행일·업데이트 근거를 대조한다. 전체를 읽고 일부 행만 사용할 수 없는 경우 row_warning을 남기고 양 단계가 확정되면 다음 확인점으로 전진한다. 실패·페이지 오류·행 제한·마감은 이전 확인점부터 재검토한다. 바이트 한도를 넘어 전체를 받지 못하면 연속 실패를 센다. review_limits는 네 회차 표시 완료와 7일 경과를 각각 누적 집계한다. 두 값은 중복될 수 있다. 날짜 없는 Trending은 날짜 범위 확인과 분리한다.
+카카오 기술 블로그와 Google Cloud는 자정에 집중되는 발행 시각을 고려해 24시간을 겹쳐 재검토한다. 실제 발행일·업데이트 근거를 대조한다. Oracle과 CERT-EU를 제외하고 전체를 읽고 일부 행만 사용할 수 없는 경우 row_warning을 남기고 양 단계가 확정되면 다음 확인점으로 전진한다. 실패·페이지 오류·행 제한·마감은 이전 확인점부터 재검토한다. 바이트 한도를 넘어 전체를 받지 못하면 연속 실패를 센다. review_limits는 네 회차 표시 완료와 7일 경과를 각각 누적 집계한다. 두 값은 중복될 수 있다. 날짜 없는 Trending은 날짜 범위 확인과 분리한다.
 
 ## 연구 및 제조사 원문
 
 정기 추가 피드 8곳은 [xint](https://xint.io/blog/rss), [theori](https://theori.io/blog/rss), [project-zero](https://projectzero.google/feed.xml), [talos](https://blog.talosintelligence.com/rss/), [unit42](https://unit42.paloaltonetworks.com/feed/), [wiz](https://www.wiz.io/feed/rss.xml), [oracle](https://www.oracle.com/ocom/groups/public/@otn/documents/webcontent/rss-otn-sec.xml), [apple-security](https://security.apple.com/blog/feed.rss)이다. 기존 ASEC, MSRC, Microsoft Security, Cisco 권고와 함께 원문·사건 키를 대조한다. 추가 8곳의 부분 응답·실패는 공식 도메인 검색으로 보완한다. 발행 간격이 긴 티오리와 Apple 연구 블로그는 마지막 날짜를 점검한다. Xint는 티오리와 별도 피드다. 속보는 기존 보안 11곳과 기준을 유지한다.
 
 [S2W](https://www.s2w.inc/en/resources/blog), [Mandiant](https://cloud.google.com/blog/topics/threat-intelligence), [NHN Cloud](https://www.nhncloud.com/kr/support/notice), [Apple 제품 업데이트](https://support.apple.com/en-us/100100)는 고정 최신 피드로 확인되지 않아 매회 공식 사이트 검색 후 개별 공지를 대조한다. 검색 색인·로그인·게시 지연으로 전수 확인할 수 없다. 핵티브는 주체와 공식 주소가 확인되지 않아 고정 등록하지 않는다.
+
+## 부분 응답과 일시 장애
+
+- **Oracle** — 정기 RSS의 출처·GUID·제목·발행 시각·옛 URL이 모두 일치하는 2016년 4월 한 건만 [공식 보관소](https://www.oracle.com/security-alerts/cpuarchive.html)의 [현재 권고 주소](https://www.oracle.com/security-alerts/cpuapr2016v3.html)로 바꾼다. 구형 호스트에는 접속하지 않는다. `archive_rewrites`는 주소 정정 수다. 새 발행이나 이번 회차 채택을 뜻하지 않는다.
+- **CERT-EU** — 정기·속보 모두 공통 30초 수집 마감 안에서 첫 요청에 최대 14초, 재요청에 최대 8초의 소켓 대기 한도를 둔다. 첫 시도에서 시간 초과·연결 초기화 또는 HTTP 502·503·504가 발생하고 공통 마감까지 3초 이상 남았을 때 같은 주소로 한 번만 더 요청한다. Retry-After가 있는 HTTP 오류, 리디렉션, 403·429, 크기 초과나 잘못된 XML에는 재시도하지 않는다. 마감까지 결과가 없으면 ScanDeadline으로 남을 수 있다. 속보 사전 검사 45초는 그대로다.
+- **진단** — 정기 스냅샷에서 `sources.cert-eu.attempts`를 확인한다. open은 연결부터 응답 헤더까지, read는 본문 수신 중, complete는 수신 완료다. 단계는 실패 지점을 좁히는 단서이며 open만으로 DNS·TLS·서버 지연을 가릴 수 없다. complete라도 XML 검증과 날짜·범위 확인이 남는다. 두 번째 요청이 성공해도 첫 오류는 시도 목록에 남는다. 속보는 오류·재시도 시 표준 오류에 진단을 출력한다.
+- **정기판 복구** — 두 출처가 failed 또는 partial이면 사용 가능한 행을 유지하고 `search_tasks`의 [Oracle](https://www.oracle.com/security-alerts/) 또는 [CERT-EU](https://cert.europa.eu/publications/security-advisories/2026) 공식 사이트 질의를 실행한다. 검색 과제 생성과 실제 검색을 구분한다. `searches`에 같은 출처 키로 시각·질의·원문 확인·결정을 기록하고 전문 하단에 상태와 확인 한계를 남긴다. 검색 성공으로 피드 상태를 바꾸지 않는다.
+- **다음 회차** — 카드와 전문 영수증이 모두 확정된 정기 이력만 사용한다. 두 피드는 일부 행만 빠져도 정상 확인 시점을 전진시키지 않는다. 직전 정상 마감 또는 최초 실패 회차 시작을 기준으로 2시간을 겹쳐 읽고 회복을 위한 추가 조회는 이번 마감에서 최대 7일 전까지다. `review_from`과 `backfill_limited`를 확인한다. 검색 날짜 조건은 기본 회차 기준이므로 앞선 공백은 별도로 대조한다. 피드 보존 범위와 검색 색인 한계 때문에 전수 복구를 보장할 수 없다. 같은 URL과 이미 발송한 사건·변경은 중복 확인한다. 격리 수동판은 운영 확인 시점을 바꾸지 않는다.

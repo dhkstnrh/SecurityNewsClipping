@@ -173,3 +173,9 @@ confirm은 지정된 메시지 ID로 조회한다. 웹훅·채널·메시지 ID�
 
 
 [검색·채택 기록과 속보 후보 처리](EDITORIAL-GUIDE.md)를 따른다. 기존 DB는 첫 저장 시 review_log를 추가하며 과거 기록은 소급 생성하지 않는다.
+
+## Feed recovery
+
+Oracle maps only the exact April 2016 advisory to its verified archive URL. For CERT-EU, the 30-second scan allows socket waits of up to 14 seconds initially and 8 seconds on one retry. Retry requires at least 3 seconds remaining and a timeout, connection reset, or HTTP 502/503/504 without Retry-After. Never retry redirects, access restrictions, size limits or invalid XML. Inspect `attempts` for open (through response headers), read (body) or complete (download only). The urgent precheck retains its 45-second limit.
+
+For either failed or partial daily feed, keep usable rows, perform the official-site query and log the outcome separately. Only completed card and attachment receipts count. Failed or partial checks do not advance these feeds’ last good cutoff. The next daily scan overlaps by two hours and caps additional lookback at seven days. Check older gaps separately because search dates follow the regular window and feed archives may be shorter. See [source details](SOURCES.md#부분-응답과-일시-장애).

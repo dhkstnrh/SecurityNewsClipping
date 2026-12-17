@@ -159,7 +159,9 @@ def collect(path, day, slot, now, *, weekly=False, pages=False):
             "review_from": lower.isoformat(),
             "backfill_limited": checks.get(source, start) < lower,
             "coverage_unknown": status != "ok" or not oldest or oldest > lower or checks.get(source, start) < lower,
-            "row_warning": bool(stats.get("row_warning")) and status == "partial" and not stats.get("limit")
+            "attempts": stats.get("attempts"), "archive_rewrites": stats.get("archive_rewrites", 0),
+            "row_warning": source not in {"cert-eu", "oracle"} and bool(stats.get("row_warning"))
+                           and status == "partial" and not stats.get("limit")
                            and not stats.get("error"),
             "limit": stats.get("limit"), "near_limit": stats.get("near_limit", False),
             "order_steps": {k: stats.get(k, 0) for k in ("asc", "desc", "ties")} if source == "msrc" else None,
