@@ -1,6 +1,6 @@
 # 수집원 검증과 채택
 
-정기판의 `daily_feeds.py`는 기존 11곳과 정기 전용 23개 출처를 회차 창에 맞춰 조회한다. 속보 필터를 통과하지 않는 기사와 권고도 포함하며 GitHub는 공개 검토 권고 최신 50건을 요청한다. 정기판은 KISA 목록을 참고해 편집 단계에서 개별 원문을 확인한다. 최신 항목의 날짜와 출처 성공 여부를 구분하고, 피드에서 발견되지 않은 중요 항목은 별도 검색으로 보완한다.
+정기판의 `daily_feeds.py`는 기존 11곳과 정기 전용 31개 출처를 회차 창에 맞춰 조회한다. 속보 필터를 통과하지 않는 기사와 권고도 포함하며 GitHub는 공개 검토 권고 최신 50건을 요청한다. 정기판은 KISA 목록을 참고해 편집 단계에서 개별 원문을 확인한다. 최신 항목의 날짜와 출처 성공 여부를 구분하고, 피드에서 발견되지 않은 중요 항목은 별도 검색으로 보완한다.
 
 아래 표는 2026-12-14의 속보 채택 검토 기록이다. 정기판 추가 출처는 아래 별도 목록을 따른다. 자동 채택은 후보 수집을 뜻한다. 발송 전에 직접 출처로 영향을 재검증한다.
 
@@ -71,3 +71,9 @@
 출처별 확인 시각과 양쪽 영수증 완료 시각은 source_checks로 관리한다. 파싱 정상인 출처는 이전 마감에서 2시간 겹쳐 확인하고 실패·부분 출처는 직전 성공까지 추가로 최대 7일을 재검토한다. 장부가 없는 첫 실행은 기본 24시간이며 월요일 주말 범위를 유지한다. RSS 최저 시각은 완전성 증명이 아니다. GitHub 권고 정기 조회는 갱신 내림차순 50건씩 최대 5페이지이며 반복·역순·오류·마감은 부분 결과다. MSRC는 행 또는 바이트 예산 80%부터 경고한다. 제한 초과는 limited로 표시하며 속보의 연속 장애와 구분한다. 출처의 권한 제한을 우회하지 않는다.
 
 카카오 기술 블로그와 Google Cloud는 자정에 집중되는 발행 시각을 고려해 24시간을 겹쳐 재검토한다. 실제 발행일·업데이트 근거를 대조한다. 전체를 읽고 일부 행만 사용할 수 없는 경우 row_warning을 남기고 양 단계가 확정되면 다음 확인점으로 전진한다. 실패·페이지 오류·행 제한·마감은 이전 확인점부터 재검토한다. 바이트 한도를 넘어 전체를 받지 못하면 연속 실패를 센다. review_limits는 네 회차 표시 완료와 7일 경과를 각각 누적 집계한다. 두 값은 중복될 수 있다. 날짜 없는 Trending은 날짜 범위 확인과 분리한다.
+
+## 연구 및 제조사 원문
+
+정기 추가 피드 8곳은 [xint](https://xint.io/blog/rss), [theori](https://theori.io/blog/rss), [project-zero](https://projectzero.google/feed.xml), [talos](https://blog.talosintelligence.com/rss/), [unit42](https://unit42.paloaltonetworks.com/feed/), [wiz](https://www.wiz.io/feed/rss.xml), [oracle](https://www.oracle.com/ocom/groups/public/@otn/documents/webcontent/rss-otn-sec.xml), [apple-security](https://security.apple.com/blog/feed.rss)이다. 기존 ASEC, MSRC, Microsoft Security, Cisco 권고와 함께 원문·사건 키를 대조한다. 추가 8곳의 부분 응답·실패는 공식 도메인 검색으로 보완한다. 발행 간격이 긴 티오리와 Apple 연구 블로그는 마지막 날짜를 점검한다. Xint는 티오리와 별도 피드다. 속보는 기존 보안 11곳과 기준을 유지한다.
+
+[S2W](https://www.s2w.inc/en/resources/blog), [Mandiant](https://cloud.google.com/blog/topics/threat-intelligence), [NHN Cloud](https://www.nhncloud.com/kr/support/notice), [Apple 제품 업데이트](https://support.apple.com/en-us/100100)는 고정 최신 피드로 확인되지 않아 매회 공식 사이트 검색 후 개별 공지를 대조한다. 검색 색인·로그인·게시 지연으로 전수 확인할 수 없다. 핵티브는 주체와 공식 주소가 확인되지 않아 고정 등록하지 않는다.

@@ -56,7 +56,7 @@ class DailyPagesTest(unittest.TestCase):
             self.assertEqual(bool(stats["google-security"].get("partial")), stale)
             sources = {"google-security": {"status": "partial" if stale else "ok"}}
             tasks = daily.search_tasks(sources, NOW - timedelta(days=1), NOW)
-            self.assertEqual(len(tasks), 5 if stale else 4)
+            self.assertEqual(len(tasks), len(daily.SEARCH_SITES) + int(stale))
             for host in ("ddaily.co.kr", "zdnet.co.kr", "yna.co.kr", "cisa.gov"):
                 self.assertTrue(any(host in task["query"] for task in tasks))
 

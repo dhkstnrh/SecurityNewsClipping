@@ -7,13 +7,14 @@ from src.editorial import LINK, assessment, direct_link, original_link
 
 def validate_search_log(text):
     footer = text.replace("\r\n", "\n").rpartition("\n## 수집 상태\n")[2]
-    for outlet in ("디지털데일리", "지디넷코리아", "연합뉴스", "CISA"):
+    from src.review import SITES
+    for outlet in SITES:
         prefix = f"- {outlet} · "
         entries = [line[len(prefix):] for line in footer.splitlines() if line.startswith(prefix)]
         if len(entries) != 1:
             raise ValueError(f"missing or duplicate search result for {outlet}")
         status, _, detail = entries[0].partition(" · ")
-        if status not in ("확인", "없음", "제한", "실패") or not detail.strip():
+        if status not in ("확인", "없음", "제한", "실패", "미확인") or not detail.strip():
             raise ValueError(f"invalid search result for {outlet}")
         if status == "확인":
             if not original_link(detail) or re.search(r"(?:ddaily\.co|zdnet\.co|yna\.co)\.kr", detail, re.I):
@@ -97,6 +98,9 @@ def render(card, *, legacy=False):
         name = field["name"]
         if not isinstance(name, str) or not name.strip() or "\n" in name:
             raise ValueError("invalid mobile headline")
+        if not legacy:
+            from src.review import visible
+            visible(item, name + " " + field["value"], full=False)
         label = badge(item)
         title = f"{index}. {REGIONS[item['region']]} · {TYPES[item['category']]} | {name}"
         if not legacy:
@@ -159,6 +163,8 @@ def validate_mobile_report(card, text):
         if region != plain(expected_region) or category != plain(expected_category):
             raise ValueError("incorrect region, type or count")
         issue = re.split(r"(?m)^#{2,3} ", section)[0]
+        from src.review import visible
+        visible(item, issue, full=True)
         lines = issue.splitlines()
         issued = item.get("official_at", "")
         if issued:

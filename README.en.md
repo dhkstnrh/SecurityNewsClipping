@@ -1,5 +1,8 @@
 # Security News Clipping
 
+Daily editions check 42 sources plus official site searches. Cards retain verified products, CVEs and aliases. Track customers separately and allow one evidence-backed defensive analysis per major alert. Claimed ack and defer commands require `--evidence PRIVATE/review.json`, keyed by candidate ID. See the [review contract](docs/EDITORIAL-GUIDE.md) and [source limits](docs/SOURCES.md).
+
+
 [한국어](README.md)
 
 Preview public security advisories and news in your terminal. The first run needs no API keys or accounts. It uses a temporary SQLite database and sends nothing to Discord.

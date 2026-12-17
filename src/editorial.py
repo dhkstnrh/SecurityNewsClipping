@@ -145,6 +145,8 @@ def manifest(card, *, official=False):
             raise ValueError("invalid canonical title")
         normalized = "".join(ch for ch in unicodedata.normalize("NFKC", title).casefold() if ch.isalnum())
         metadata = assessment(item)
+        from src.review import metadata as capture
+        capture(item, metadata)
         topic = item.get("topic", "security")
         if topic not in ("security", "it"):
             raise ValueError("invalid editorial topic")
@@ -227,6 +229,8 @@ def reserve(db, delivery, step, entries):
     for table in ("editorial_events", "editorial_dates", "editorial_assessments", "editorial_event_aliases"):
         db.execute(f"DELETE FROM {table} WHERE delivery = ? AND step = ?", (delivery, step))
     for event, revision, mode, summary, stamp, aliases, metadata in entries:
+        from src.review import history
+        history(db, delivery, event, metadata)
         known = {row[0] for alias in aliases for row in db.execute(
             "SELECT event FROM editorial_aliases WHERE alias = ? UNION " + ACTIVE_ALIAS +
             " UNION SELECT lower(event) FROM deliveries WHERE lower(event) = ?",

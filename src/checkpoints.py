@@ -116,6 +116,9 @@ def stage(db, event, data, report=b""):
     db.execute("DELETE FROM source_coverage WHERE event=?", (event,))
     db.execute("DELETE FROM daily_reviews WHERE event=? AND completed IS NULL", (event,))
     if data:
+        from src.review import persist
+        persist(db, event, data.get("searches", {}))
+        persist(db, event, {"feed:" + key: values for key, values in data.get("counts", {}).items()})
         lines = report.decode("utf-8-sig").rpartition("## 수집 상태")[2].splitlines()
         for key, values in data.get("coverage", {}).items():
             label = "날짜 없음" if key in ("github-trending", WEEKLY) else "범위 미확인"

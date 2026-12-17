@@ -82,9 +82,9 @@ active writer 오류는 같은 Codex 대화를 다른 창, 터미널 또는 작�
 
 ## 정기판 자료와 편집
 
-`python -B daily_feeds.py YYYY-MM-DD 0730 --pages --snapshot PRIVATE/YYYY-MM-DD-0730/run.json`으로 해당 회차 자료를 JSON으로 확인합니다. 오후판은 `1300`을 사용합니다. 기존 보안 11곳과 정기 전용 23개 피드의 후보, 출처별 성공·신선도와 회차 경계를 확인할 수 있습니다. 정기판 AI는 이 자료와 추가 검색으로 원문을 확인하고 실제 악용·국내 영향·피해 규모·연구 가치의 근거를 설명합니다. `urgent_discord.py rank`는 점수와 미확인 항목을 출력하고 `timeline --scope event --event 사건키`는 장기 이력을 보여 줍니다. [편집 가이드](EDITORIAL-GUIDE.md)
+`python -B daily_feeds.py YYYY-MM-DD 0730 --pages --snapshot PRIVATE/YYYY-MM-DD-0730/run.json`으로 해당 회차 자료를 JSON으로 확인합니다. 오후판은 `1300`을 사용합니다. 기존 보안 11곳과 정기 전용 31개 피드의 후보, 출처별 성공·신선도와 회차 경계를 확인할 수 있습니다. 정기판 AI는 이 자료와 추가 검색으로 원문을 확인하고 실제 악용·국내 영향·피해 규모·연구 가치의 근거를 설명합니다. `urgent_discord.py rank`는 점수와 미확인 항목을 출력하고 `timeline --scope event --event 사건키`는 장기 이력을 보여 줍니다. [편집 가이드](EDITORIAL-GUIDE.md)
 
-정기판은 기존 보안 출처 11곳과 정기 전용 23개 피드를 확인한다. GeekNews와 GitHub Trending 일간을 포함하고, 필요한 회차에만 --weekly로 주간 목록도 조회한다. 보안 뉴스는 기존 선정 범위를 유지하고 중대 사건과 취약점은 카드에 다 담지 못해도 전문에 포함한다. 카드 최대 3행은 보안 우선이다. 주요 IT 동향은 AI·개발 도구·인프라·오픈소스의 실질 변화와 사용자 영향을 원 발표에서 확인한 경우에만 보안 본문 뒤에 1~2건 덧붙인다. 없으면 생략한다. 보안 관련 동향은 security로 분류한다. 최근 7일 고유 이슈 비율은 관찰에만 사용하며 편집 목표나 할당량으로 쓰지 않는다.
+정기판은 기존 보안 출처 11곳과 정기 전용 31개 피드를 확인한다. GeekNews와 GitHub Trending 일간을 포함하고, 필요한 회차에만 --weekly로 주간 목록도 조회한다. 보안 뉴스는 기존 선정 범위를 유지하고 중대 사건과 취약점은 카드에 다 담지 못해도 전문에 포함한다. 카드 최대 3행은 보안 우선이다. 주요 IT 동향은 AI·개발 도구·인프라·오픈소스의 실질 변화와 사용자 영향을 원 발표에서 확인한 경우에만 보안 본문 뒤에 1~2건 덧붙인다. 없으면 생략한다. 보안 관련 동향은 security로 분류한다. 최근 7일 고유 이슈 비율은 관찰에만 사용하며 편집 목표나 할당량으로 쓰지 않는다.
 
 정기 편집은 한 번 수집한 JSON을 150건씩 나눕니다. pages의 index를 모두 읽고 count 합계를 eligible_count와 대조한 뒤 임시 파일을 정리합니다. 기본 출력은 2 MiB 초과 시 누락을 표시합니다. Google 보안 공식 RSS와 카카오 기술 블로그를 수집하고 매체별 검색 결과와 제한을 기록합니다. [수집 범위](SOURCES.md)
 
@@ -132,7 +132,7 @@ Orca 예약은 원고를 작성하고 기존 지정 채널로 자동 발송합�
 
 Run `python -B daily_feeds.py YYYY-MM-DD 0730 --pages --snapshot PRIVATE/YYYY-MM-DD-0730/run.json` (or `1300`) for the briefing's feed candidates, collection window, and freshness across the security and IT feeds. The assistant supplements the feed with web research and verifies original sources. Cards record evidence for exploitation, Korean impact, damage, and research value, plus material changes to an event. Use `urgent_discord.py rank` to inspect scores and unknowns, or `timeline --scope event --event EVENT` for the full event record. [Editorial guide](EDITORIAL-GUIDE.md)
 
-Daily briefings use 34 feeds including GeekNews and daily GitHub Trending. Add `--weekly` for the weekly list. Keep the full security selection and prioritize security in the three card slots. Append one or two major IT changes only when the original announcement establishes a material change and user impact. Omit that section otherwise. Seven-day topic shares are observational. Urgent alerts remain security-only.
+Daily briefings use 42 feeds including GeekNews and daily GitHub Trending. Add `--weekly` for the weekly list. Keep the full security selection and prioritize security in the three card slots. Append one or two major IT changes only when the original announcement establishes a material change and user impact. Omit that section otherwise. Seven-day topic shares are observational. Urgent alerts remain security-only.
 
 Read every JSONL index listed in pages (up to 150 rows each), reconcile the counts against eligible_count and remove the temporary files after review. The default inline output flags truncation at 2 MiB. Daily sources include Google Security and Kakao Tech. Editors record individual search outcomes and access restrictions. [Source policy](SOURCES.md)
 
@@ -170,3 +170,6 @@ Use a new private directory for each date and slot. Replace PRIVATE and the date
 신규 메시지는 카드 본문을 비우고 첨부 메시지에 Markdown 전문만 표시한다. 카드와 첨부마다 별도 UUID를 delivery_refs에 보관한다. 같은 사건과 버전의 중복은 기존 deliveries와 편집 장부가 차단한다. 전송 후 결과가 불확실하면 같은 내용을 다시 보내지 않는다.
 
 confirm은 지정된 메시지 ID로 조회한다. 웹훅·채널·메시지 ID와 카드 내용 또는 파일 이름·크기·SHA-256을 검증한다. 새 기록은 예약 시각 30초 전부터 120초 후까지 생성된 메시지만 받는다. 조회 시각은 제한하지 않는다. 이 시간대에 구별할 수 없는 미확정 중복 요청은 거절한다. 서버로 내부 UUID를 보내지 않으므로 별도 환경에서 같은 웹훅으로 동일한 내용을 동시에 보낸 경우에는 자동으로 구별할 수 없다. ID에 확신이 없으면 보류한다. 구형 미확정 기록은 기존 표시 문구를 정확히 대조하고 기존 카드를 원래 양식으로 복구한다.
+
+
+[검색·채택 기록과 속보 후보 처리](EDITORIAL-GUIDE.md)를 따른다. 기존 DB는 첫 저장 시 review_log를 추가하며 과거 기록은 소급 생성하지 않는다.

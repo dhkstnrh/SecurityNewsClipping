@@ -45,6 +45,14 @@ FEEDS = {
 }
 # Fixed editorial discovery endpoints. These never enter the urgent queue.
 DAILY_FEEDS = {
+    "xint": ("security", "https://xint.io/blog/rss"),
+    "theori": ("security", "https://theori.io/blog/rss"),
+    "project-zero": ("security", "https://projectzero.google/feed.xml"),
+    "talos": ("security", "https://blog.talosintelligence.com/rss/"),
+    "unit42": ("security", "https://unit42.paloaltonetworks.com/feed/"),
+    "wiz": ("security", "https://www.wiz.io/feed/rss.xml"),
+    "oracle": ("security", "https://www.oracle.com/ocom/groups/public/@otn/documents/webcontent/rss-otn-sec.xml"),
+    "apple-security": ("security", "https://security.apple.com/blog/feed.rss"),
     "kisa-reports": ("security", "https://www.boho.or.kr/kr/rss.do?bbsId=B0000127"),
     "asec": ("security", "https://asec.ahnlab.com/ko/feed/"),
     "et-security": ("security", "https://rss.etnews.com/04045.xml"),
@@ -693,9 +701,17 @@ def claim_reviews(db, now):
     return {"claim": token if rows else None, "candidates": [json.loads(content) for _, content in rows]}
 
 
-def apply_review(db, candidate_ids, disposition, claim, now, reason=None):
+def apply_review(db, candidate_ids, disposition, claim, now, reason=None, evidence=None):
     with db:
         db.execute("BEGIN IMMEDIATE")
+        if evidence is not None:
+            from src.review import check, persist, review as verify
+            check(set(evidence) == set(candidate_ids))
+            for key, entry in evidence.items():
+                verify(entry, now, now - timedelta(minutes=45))
+                check(entry["decision"] in {"processed": ("채택", "제외"), "rejected": ("제외",),
+                                            "deferred": ("보류",)}[disposition])
+                persist(db, key, {disposition: entry})
         for candidate_id in set(candidate_ids):
             exists = db.execute("SELECT 1 FROM candidates WHERE id = ?", (candidate_id,)).fetchone()
             if not exists:
@@ -827,7 +843,9 @@ def main():
     ack.add_argument("disposition", choices=["processed", "rejected"])
     ack.add_argument("ids", nargs="+")
     ack.add_argument("--claim")
+    ack.add_argument("--evidence", type=Path)
     defer = commands.add_parser("defer")
+    defer.add_argument("--evidence", type=Path)
     defer.add_argument("ids", nargs="+")
     defer.add_argument("--claim", required=True)
     defer.add_argument("--reason", choices=["original_unverified", "delivery_uncertain", "time_limit"])
@@ -875,7 +893,14 @@ def main():
             print(json.dumps(claim_reviews(db, datetime.now(UTC))))
         else:
             disposition = args.disposition if args.command == "ack" else "deferred"
-            apply_review(db, args.ids, disposition, args.claim, datetime.now(UTC), getattr(args, "reason", None))
+            if args.claim and not args.evidence:
+                parser.error("claimed reviews require --evidence JSON")
+            if args.evidence and args.evidence.stat().st_size > 256 * 1024:
+                parser.error("review evidence too large")
+            evidence = json.loads(args.evidence.read_bytes()) if args.evidence else None
+            if args.claim and not isinstance(evidence, dict):
+                parser.error("invalid review evidence")
+            apply_review(db, args.ids, disposition, args.claim, datetime.now(UTC), getattr(args, "reason", None), evidence)
         return 0
     finally:
         db.close()
@@ -884,6 +909,6 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, sqlite3.Error, ValueError) as error:
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError) as error:
         print(f"collector error: {type(error).__name__}", file=sys.stderr)
         sys.exit(2)

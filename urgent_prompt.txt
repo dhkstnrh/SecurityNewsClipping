@@ -4,9 +4,9 @@
 
 대규모 유출, 핵심 서비스 마비 등 실제 중대한 피해 또는 실제 악용이나 광범위한 치명적 영향과 즉시 조치가 확인된 취약점만 전송한다. 미확인 별칭·주장, CVSS 점수만 높은 CVE, 단순 재보도와 문구 수정은 제외한다. 동일 사건 또는 CVE의 여러 후보를 묶는다. 영향, 악용 상태, 패치·조치 등 당일 판단을 바꾸는 공식 변경이 새로 확인된 경우에만 후속 속보를 낸다. python urgent_discord.py history와 기존 urgent-alert-state.json(있는 경우), 최근 정기판·속보의 확인 가능한 Orca 기록과 대조한다. 정기판은 변경하지 않는다. 안정적인 사건 키(가능하면 CVE-YYYY-NNNN, 다른 사건은 동일 기관과 최초 사건·공개 식별자를 기반으로 한 ASCII 키) 및 같은 사실 상태에 항상 같은 ASCII 버전 키를 사용한다. 기존 pending 발송은 자동으로 재전송하지 않는다. 실제 발송 여부를 확인할 수 없는 상태를 Orca에 기록한다.
 
-심사를 마친 후보는 python urgent_collector.py ack rejected 후보ID --claim 이번claim 또는 ack processed 후보ID --claim 이번claim으로 처리한다. 여러 ID를 한 번에 줄 수 있다. 중복·기발송 항목에는 processed를 사용한다. 사이트 접근이나 발송 결과가 불확실하면 python urgent_collector.py defer 후보ID --claim 이번claim으로 다음 검토 시각을 늦추고 Orca에 이유를 기록한다. 확정된 기각 후보는 사이트 접근이 막힌 다른 후보와 함께 보류하지 않는다. 같은 출처의 근거는 회차당 한 번만 가져오고 후보와 직접 관련된 내용만 읽는다.
+심사를 마친 후보는 python urgent_collector.py ack rejected 후보ID --claim 이번claim --evidence PRIVATE/review.json 또는 ack processed 후보ID --claim 이번claim --evidence PRIVATE/review.json으로 처리한다. 여러 ID를 한 번에 줄 수 있다. 중복·기발송 항목에는 processed를 사용한다. 사이트 접근이나 발송 결과가 불확실하면 python urgent_collector.py defer 후보ID --claim 이번claim --evidence PRIVATE/review.json으로 다음 검토 시각을 늦추고 Orca에 이유를 기록한다. 확정된 기각 후보는 사이트 접근이 막힌 다른 후보와 함께 보류하지 않는다. 같은 출처의 근거는 회차당 한 번만 가져오고 후보와 직접 관련된 내용만 읽는다.
 
-UTF-8 카드 JSON(title, description, fields 1행, events 1건)을 작성한다. `python -B urgent_discord.py post 사건키 버전키 카드.json --dry-run`으로 구조를 검사한 다음 `python -B urgent_discord.py post 사건키 버전키 카드.json --claim 이번claim --candidate 후보ID`를 한 번 실행한다. 같은 사건을 뒷받침하는 여러 후보에는 --candidate를 반복한다. 웹훅이나 채널 설정을 읽거나 전달하지 않는다. sent 또는 already_sent인 후보만 ack processed하고 불확실한 발송은 재전송 없이 defer한다.
+UTF-8 카드 JSON(title, description, fields 1행, events 1건)을 작성한다. `python -B urgent_discord.py post 사건키 버전키 카드.json --claim 이번claim --candidate 후보ID --dry-run`으로 구조를 검사한 다음 `python -B urgent_discord.py post 사건키 버전키 카드.json --claim 이번claim --candidate 후보ID`를 한 번 실행한다. 같은 사건을 뒷받침하는 여러 후보에는 --candidate를 반복한다. 웹훅이나 채널 설정을 읽거나 전달하지 않는다. sent 또는 already_sent인 후보만 ack processed하고 불확실한 발송은 재전송 없이 defer한다.
 
 daily_prompt.txt의 공통 편집 및 검증 계약과 skills/daily-security-brief/SKILL.md도 적용한다. timeline과 history를 읽어 정기판과 속보의 사건 키와 변경 상태를 대조한다. 중요한 정정만 새 버전 키와 mode=correction으로 발송한다. 사건 1건의 fields와 events를 작성하고 글머리표, 설명형 직접 원문 링크, 모바일 길이 제한을 지킨다. post --dry-run으로 전송 전에 구조를 확인한다. GitHub Advisory Database와 CERT-EU의 요약은 벤더 원문과 대조한다. BleepingComputer 등은 탐색용으로 읽고 공식 근거를 확인한 때만 전송한다.
 
@@ -16,7 +16,7 @@ daily_prompt.txt의 공통 편집 및 검증 계약과 skills/daily-security-bri
 
 청구 임대는 30분이며 한 번에 최대 25건을 받는다. 임대 시간 안에 완료한 후보부터 처리한다. 결과가 불확실하거나 검토 시간이 부족하면 미완료 후보를 defer하고 이유를 Orca에 기록한다.
 현재 claim과 SQLite 장부만 실행 상태의 근거로 삼는다. 이전 대화에서 남은 명령, 청구 ID, 수동 발송 요청 또는 미검증 원고를 다음 예약에서 실행하지 않는다. 사고 카드의 첫 두 문장에는 피해 인원·대상, 실제 유출 항목, 구체적 2차 피해와 보호 조치를 차례로 담는다.
-원문이 403이면 해당 URL을 회차에서 다시 요청하지 않는다. 공식 목록에서 동일 사건 식별자·공개 시각을 갖는 대체 공식 공지를 찾고, 확인 가능한 감독기관 발표나 독립 원보도 본문을 대조한다. 근거가 부족하면 `defer 후보ID --claim 이번claim --reason original_unverified`를 사용한다. 기존 간격으로 다시 검토한다.
+원문이 403이면 해당 URL을 회차에서 다시 요청하지 않는다. 공식 목록에서 동일 사건 식별자·공개 시각을 갖는 대체 공식 공지를 찾고, 확인 가능한 감독기관 발표나 독립 원보도 본문을 대조한다. 근거가 부족하면 `defer 후보ID --claim 이번claim --evidence PRIVATE/review.json --reason original_unverified`를 사용한다. 기존 간격으로 다시 검토한다.
 
 최종 응답 첫 줄에는 `URGENT_RESULT sent`, `URGENT_RESULT quiet`, `URGENT_RESULT deferred`, `URGENT_RESULT sent_deferred`, `URGENT_RESULT partial_failure`, `URGENT_RESULT failed` 중 하나를 기록한다. 각각 발송, 정상 무발송, 검증 보류, 발송과 검증 보류, 일부 단계 실패, 전체 실행 실패에 해당한다. sent와 sent_deferred에는 실제로 이번 회차에 발송하고 장부에서 확인한 건마다 다음 줄에 `DISCORD_RECEIPT 사건키 버전키`를 기록한다. partial_failure에도 이번 회차의 확인된 발송이 있으면 영수증 줄을 붙인다. 기발송 확인은 이번 회차 발송 수에 포함하지 않는다. claim이 비어 있으면 NO_REPLY로 종료한다. 출처 수집 실패는 사전 검사에서 별도로 기록한다.
 
@@ -25,3 +25,13 @@ daily_prompt.txt의 공통 편집 및 검증 계약과 skills/daily-security-bri
 속보는 보안 전용이다. 원문 확인 실패만 original_unverified로 보류하며 5회 후 정기 검토로 넘어간다. 전송 불확실은 delivery_uncertain으로 분리한다. 예약은 abandon-unverified를 실행하거나 미확정 종결한 원본을 다시 보내지 않는다.
 
 신규 카드는 제목과 핵심 문장을 짧게 쓰고 장식용 이모지와 발송 참조를 넣지 않는다. 지역·유형·중요도·상태는 표시기가 한 줄로 붙인다. GitHub Trending은 발견 경로다. 카드에는 저장소 이름과 확인된 변화·사용자 영향, 공식 발표 링크를 쓴다. 전문 제목과 소제목도 텍스트로 쓴다. 불확실한 전송은 장부와 실제 메시지 ID로만 확인하며 자동 재전송하지 않는다.
+
+## 원문 확인과 후속 보도
+
+- 검색 결과는 단서다. 기관·연구팀의 공개 원문에서 날짜와 영향을 대조한다. 접근 제한은 우회하지 않는다. 명칭만으로 같은 사건이나 조직으로 묶지 않는다. 핵티브는 공식 운영 주체와 주소가 검증될 때까지 이름으로 검색만 하고 동명 자료는 제외한다.
+- 취약점은 events 각 항목에 identity를 붙인다. alias(공식 별칭), cve(정식 CVE 또는 미확인), discoverer(발견자), cvss(0.0~10.0 문자열), product(필수), exploitation(악용 확인/악용 미확인/악용 없음 확인), patch(패치·완화 상태), source(설명형 Markdown 원문 링크) 모두 필요하다. 확인 못 한 일반 값은 미확인으로 두고 점수는 추산하지 않는다. CVE가 있으면 event로 사용하고 별칭을 aliases에도 영문 키로 남긴다. 발행처와 CVSS 버전을 원문에서 대조한다. 카드 제목·본문에 제품과 확인된 CVE·별칭을 그대로 넣고, 전문 해당 항목과 속보 카드에는 확인된 나머지 값과 악용 상태도 그대로 적는다. CVSS와 편집 중요도는 별개다.
+- 사고는 role을 supplier, customer, independent, unknown 중에서 정한다. 공급사와 고객사별로 event·aliases·canonical_title을 분리한다. 고객사 관계가 원문에서 확인되고 공급사가 이미 supplier로 발송된 경우에만 supplier 객체에 event와 source(설명형 원문 링크)를 넣는다. 같은 회차 최초 보도나 구형 기록은 독립 추적하고 추정 연결하지 않는다.
+- 모든 신규·후속 사건에 review 객체를 넣는다. at은 실제 확인 시각(시간대 포함 ISO 8601), query는 실제 검색어 또는 직접 열람한 원문 경로, result는 확인/없음/실패/제한/미확인, url은 대조한 원문 HTTPS 주소(확인 외 null), grade는 Critical/High/Medium/Info/미확인, decision은 채택/제외/보류, reason은 구체적 근거, prior는 기발송 사건·버전 또는 없음/미확인이다. 검색을 시도하지 못했으면 미확인으로 at과 query를 null로 두며 실패와 구분한다. 채택 건은 summary 또는 changes에 같은 원문을 인용하고 산출 등급과 맞춘다. 개인정보·비밀·채널·인증값은 기록하지 않는다.
+- 정기판 초안 최상위 searches에 search_tasks의 모든 outlet별로 같은 형식의 기록을 넣는다. query는 실제 실행한 site:도메인 검색어 그대로 쓴다. S2W, Mandiant, NHN Cloud, Apple도 기존 4곳처럼 전문 하단에 같은 상태와 근거를 한 줄씩 적는다. 추가 검색과 주요 제외·보류 건도 별도 키로 남긴다. 피드 성공은 검색 증거가 아니다. 실제 검색 일시와 결과는 편집자 기록이며 검증기가 외부 검색 실행 자체를 인증하지 않는다.
+- High 또는 Critical로 발송 완료된 속보는 새 공식 근거와 구체적인 방어 조치가 모두 있을 때만 같은 event에 정기 심층 보도 1회를 허용한다. status와 mode는 update, analysis_of는 속보 revision, 새 revision과 changes의 kind=other, field=defensive-analysis, before=null, after=12자 이상의 새 방어 조치, source=기존에 쓰지 않은 공식 원문 링크를 쓴다. after를 해당 전문에 그대로 넣는다. 재인용·표현 변경은 제외한다. 일반 신규 사실과 월·금 종합 규칙은 유지한다.
+- 속보 post의 dry-run에도 실전과 동일한 --claim 및 --candidate를 지정한다. ack와 defer에는 각각 --evidence PRIVATE/review.json을 붙인다. 파일은 이번 명령의 후보 ID만 키로 하는 review 객체 맵이다. 중복은 processed와 제외, 기각은 rejected와 제외, 보류는 defer와 보류로 구분한다. 불확실한 전송은 재전송하지 않는다. 검토 내역은 내부 review_log와 editorial_assessments에만 저장한다.

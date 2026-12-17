@@ -55,7 +55,18 @@
       ],
       "region": "국내",
       "category": "사고",
-      "status": "new"
+      "status": "new",
+      "role": "independent",
+      "review": {
+        "at": "2026-12-11T13:02:00+09:00",
+        "query": "가상 기관 발표",
+        "result": "확인",
+        "url": "https://example.org/security/incident-update",
+        "grade": "Medium",
+        "decision": "채택",
+        "reason": "피해 규모 발표",
+        "prior": "없음"
+      }
     }
   ],
   "layout": "mobile",
@@ -196,6 +207,38 @@
         "2026-12-11T13:00:01+09:00"
       ],
       "woowa": [
+        "ok",
+        "2026-12-11T13:00:01+09:00"
+      ],
+      "xint": [
+        "ok",
+        "2026-12-11T13:00:01+09:00"
+      ],
+      "theori": [
+        "ok",
+        "2026-12-11T13:00:01+09:00"
+      ],
+      "project-zero": [
+        "ok",
+        "2026-12-11T13:00:01+09:00"
+      ],
+      "talos": [
+        "ok",
+        "2026-12-11T13:00:01+09:00"
+      ],
+      "unit42": [
+        "ok",
+        "2026-12-11T13:00:01+09:00"
+      ],
+      "wiz": [
+        "ok",
+        "2026-12-11T13:00:01+09:00"
+      ],
+      "oracle": [
+        "ok",
+        "2026-12-11T13:00:01+09:00"
+      ],
+      "apple-security": [
         "ok",
         "2026-12-11T13:00:01+09:00"
       ]
@@ -404,8 +447,138 @@
         "2026-12-10T13:00:00+09:00",
         "2026-12-10T13:00:00+09:00",
         false
+      ],
+      "xint": [
+        false,
+        "2026-12-10T13:00:00+09:00",
+        "2026-12-10T13:00:00+09:00",
+        false
+      ],
+      "theori": [
+        false,
+        "2026-12-10T13:00:00+09:00",
+        "2026-12-10T13:00:00+09:00",
+        false
+      ],
+      "project-zero": [
+        false,
+        "2026-12-10T13:00:00+09:00",
+        "2026-12-10T13:00:00+09:00",
+        false
+      ],
+      "talos": [
+        false,
+        "2026-12-10T13:00:00+09:00",
+        "2026-12-10T13:00:00+09:00",
+        false
+      ],
+      "unit42": [
+        false,
+        "2026-12-10T13:00:00+09:00",
+        "2026-12-10T13:00:00+09:00",
+        false
+      ],
+      "wiz": [
+        false,
+        "2026-12-10T13:00:00+09:00",
+        "2026-12-10T13:00:00+09:00",
+        false
+      ],
+      "oracle": [
+        false,
+        "2026-12-10T13:00:00+09:00",
+        "2026-12-10T13:00:00+09:00",
+        false
+      ],
+      "apple-security": [
+        false,
+        "2026-12-10T13:00:00+09:00",
+        "2026-12-10T13:00:00+09:00",
+        false
       ]
     },
     "reviews": []
+  },
+  "searches": {
+    "S2W": {
+      "at": "2026-12-11T13:02:00+09:00",
+      "query": "site:s2w.inc security",
+      "result": "없음",
+      "url": null,
+      "grade": "미확인",
+      "decision": "제외",
+      "reason": "가상 검색 없음",
+      "prior": "없음"
+    },
+    "Mandiant": {
+      "at": "2026-12-11T13:02:00+09:00",
+      "query": "site:cloud.google.com/blog/topics/threat-intelligence security",
+      "result": "없음",
+      "url": null,
+      "grade": "미확인",
+      "decision": "제외",
+      "reason": "가상 검색 없음",
+      "prior": "없음"
+    },
+    "NHN Cloud": {
+      "at": "2026-12-11T13:02:00+09:00",
+      "query": "site:nhncloud.com/kr/support/notice security",
+      "result": "없음",
+      "url": null,
+      "grade": "미확인",
+      "decision": "제외",
+      "reason": "가상 검색 없음",
+      "prior": "없음"
+    },
+    "Apple": {
+      "at": "2026-12-11T13:02:00+09:00",
+      "query": "site:support.apple.com security",
+      "result": "없음",
+      "url": null,
+      "grade": "미확인",
+      "decision": "제외",
+      "reason": "가상 검색 없음",
+      "prior": "없음"
+    },
+    "디지털데일리": {
+      "at": "2026-12-11T13:02:00+09:00",
+      "query": "site:www.ddaily.co.kr security",
+      "result": "없음",
+      "url": null,
+      "grade": "미확인",
+      "decision": "제외",
+      "reason": "가상 검색 없음",
+      "prior": "없음"
+    },
+    "지디넷코리아": {
+      "at": "2026-12-11T13:02:00+09:00",
+      "query": "site:zdnet.co.kr security",
+      "result": "제한",
+      "url": null,
+      "grade": "미확인",
+      "decision": "제외",
+      "reason": "가상 검색 제한",
+      "prior": "없음"
+    },
+    "연합뉴스": {
+      "at": "2026-12-11T13:02:00+09:00",
+      "query": "site:www.yna.co.kr security",
+      "result": "제한",
+      "url": null,
+      "grade": "미확인",
+      "decision": "제외",
+      "reason": "가상 검색 제한",
+      "prior": "없음"
+    },
+    "CISA": {
+      "at": "2026-12-11T13:02:00+09:00",
+      "query": "site:www.cisa.gov/cybersecurity-advisories security",
+      "result": "실패",
+      "url": null,
+      "grade": "미확인",
+      "decision": "제외",
+      "reason": "가상 검색 실패",
+      "prior": "없음"
+    }
   }
 }

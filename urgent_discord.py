@@ -23,7 +23,7 @@ from src.editorial import (
     weekly_required,
 )
 from src.quality import save_week
-from src import checkpoints
+from src import checkpoints, review
 from src.editorial import verify_status
 from src.mobile import badge, render, validate_mobile_report, validate_search_log
 
@@ -803,6 +803,8 @@ def main(argv=None):
             raise ValueError("invalid event or revision")
         if (args.claim or args.candidate) and card.get("layout") != "mobile":
             raise ValueError("scheduled mobile required")
+        if args.claim or args.candidate:
+            review.scheduled(card, datetime.now(KST), False)
         entries = manifest(card, official=True)
         if (len(entries) != 1 or entries[0][:2] != (args.event.lower(), args.revision.lower())
                 or entries[0][2] == "digest" or entries[0][6].get("topic") == "it"
@@ -827,6 +829,7 @@ def main(argv=None):
         if datetime.now(KST) < cutoff:
             raise ValueError("scheduled period not open")
     if args.action == "brief" and (args.scheduled or "collection" in card):
+        review.scheduled(card, datetime.now(KST), True, report.decode("utf-8-sig"))
         checkpoints.validate(card, report.decode("utf-8-sig"), briefing_window(args.state, args.date, args.slot),
                              datetime.now(KST))
         validate_search_log(report.decode("utf-8-sig"))
@@ -891,7 +894,7 @@ def run(argv=None):
         print(f"Discord rejected or failed request (HTTP {error.code})", file=sys.stderr)
         return 2
     except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, IndexError, EOFError) as error:
-        safe = ("missing coverage", "invalid coverage", "incorrect region, type or count",
+        safe = ("invalid review evidence", "missing coverage", "invalid coverage", "incorrect region, type or count",
                 "missing category evidence", "missing publication context", "mobile issue count mismatch",
                 "mobile events require evidence", "missing publication status", "reviewer required",
                 "independent review digest required", "at most two supplementary IT issues",

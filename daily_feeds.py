@@ -60,18 +60,13 @@ def recent_mix(path, cutoff):
     return counts
 
 
-SEARCH_SITES = {
-    "디지털데일리": "www.ddaily.co.kr",
-    "지디넷코리아": "zdnet.co.kr",
-    "연합뉴스": "www.yna.co.kr",
-    "CISA": "www.cisa.gov/cybersecurity-advisories",
-}
+from src.review import SITES, required
+
+SEARCH_SITES = SITES.copy()
 
 
 def search_tasks(sources, start, end):
-    sites = SEARCH_SITES.copy()
-    if sources.get("google-security", {}).get("status") != "ok":
-        sites["Google Security"] = "blog.google/security"
+    sites = required({key: [row["status"]] for key, row in sources.items()})
     return [{"outlet": name, "query": f"site:{domain} (보안 OR AI OR 클라우드 OR security OR release) "
              f"after:{(start.astimezone(KST).date() - timedelta(days=1))} "
              f"before:{(end.astimezone(KST).date() + timedelta(days=1))}"}
@@ -193,6 +188,8 @@ def collect(path, day, slot, now, *, weekly=False, pages=False):
     data = result["collection"]
     data["coverage"] = {key: [row["coverage_unknown"], row["oldest"], row["review_from"], row["row_warning"]]
                         for key, row in sources.items()}
+    data["counts"] = {key: [row["parsed"], row["duplicates"], row["selected"], row["latest"]]
+                      for key, row in sources.items()}
     data["reviews"] = [item["id"] for item in review[:500]]
     result["review_queue"] = [{"title": r["title"], "url": r["url"]} for r in review[:50]]
     result["review_limits"] = counts
