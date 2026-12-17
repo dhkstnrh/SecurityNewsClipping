@@ -350,8 +350,9 @@ class CollectorTest(unittest.TestCase):
 
         def upload(url, payload):
             filename, data, reference = payload
+            self.assertEqual(reference, "Markdown 전문")
             messages[report_id] = {**metadata, "id": report_id, "webhook_id": "webhook",
-                                   "content": reference, "attachments": [{"filename": filename, "size": 0}]}
+                                   "timestamp": self.now.isoformat(), "content": reference, "attachments": [{"filename": filename, "size": 0}]}
             raise TimeoutError()
 
         with patch.object(discord, "webhook", return_value="mock"), patch.object(
@@ -430,12 +431,22 @@ class CollectorTest(unittest.TestCase):
         ) as transport:
             def timeout(url, body):
                 nonlocal delivered
-                delivered = {**body, "id": message_id, "channel_id": discord.CHANNEL, "webhook_id": "webhook"}
+                delivered = {**body, "id": message_id, "timestamp": self.now.isoformat(), "channel_id": discord.CHANNEL, "webhook_id": "webhook"}
                 raise TimeoutError()
 
             delivered = {}
             with self.assertRaises(TimeoutError):
                 discord.send(db, "incident", "v1", {"embeds": [{"title": "New"}]}, post=timeout)
+            self.assertEqual(delivered["content"], "")
+            saved = json.loads(db.execute("SELECT expected FROM delivery_evidence").fetchone()[0])
+            self.assertRegex(saved["local_ref"], r"^[a-f0-9]{32}$")
+            self.assertNotIn(saved["local_ref"], json.dumps(delivered))
+            with self.assertRaisesRegex(ValueError, "attempt changed"), db:
+                discord.mark_sent(db, "incident", "v1", message_id, reference="stale")
+            stale = dict(delivered, timestamp=(self.now - timedelta(minutes=5)).isoformat())
+            transport.side_effect = [metadata, stale]
+            with self.assertRaisesRegex(ValueError, "outside reservation"):
+                discord.confirm_delivery(db, "incident", "v1", message_id)
             transport.reset_mock()
             transport.side_effect = [metadata, {**delivered, "embeds": [{"title": "Old"}]},
                                      metadata, delivered]
@@ -443,6 +454,7 @@ class CollectorTest(unittest.TestCase):
                 discord.confirm_delivery(db, "incident", "v1", message_id)
             self.assertEqual(db.execute("SELECT status FROM deliveries").fetchone()[0], "pending")
             discord.confirm_delivery(db, "incident", "v1", message_id)
+        self.assertEqual(db.execute("SELECT ref FROM delivery_refs").fetchone()[0], saved["local_ref"])
         self.assertEqual([len(call.args) for call in transport.call_args_list], [1, 1, 1, 1])
         self.assertEqual(db.execute("SELECT status FROM deliveries").fetchone()[0], "sent")
 

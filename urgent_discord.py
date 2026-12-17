@@ -184,15 +184,15 @@ def send(db, event, revision, body, *, post=None, entries=(), snapshot=None, col
     hook_id = str(metadata.get("id", ""))
     if WEBHOOK.fullmatch(url) and hook_id != urlsplit(url).path.split("/")[3]:
         raise ValueError("webhook identity mismatch")
-    reference = "발송 참조 " + uuid4().hex
+    reference = uuid4().hex
     if revision == "report" and event.startswith("daily:"):
         filename, data = body
-        expected = {"content": "Markdown 전문 · " + reference, "filename": filename, "size": len(data),
+        expected = {"content": "Markdown 전문", "filename": filename, "size": len(data),
                     "sha256": hashlib.sha256(data).hexdigest()}
         body = (filename, data, expected["content"])
     else:
-        body = {**body, "content": reference}
-        expected = {"content": reference, "embeds": body.get("embeds", [])}
+        body = {**body, "content": ""}
+        expected = {"content": "", "embeds": body.get("embeds", [])}
     if hook_id:
         expected["webhook_id"] = hook_id
     with db:
@@ -218,6 +218,18 @@ def send(db, event, revision, body, *, post=None, entries=(), snapshot=None, col
             db.execute("INSERT OR REPLACE INTO quality_briefs VALUES (?, ?)",
                        (event, len({entry[0] for entry in entries if entry[2] != "digest"})))
         db.execute(EVIDENCE_SCHEMA)
+        # IDs stay local. Refuse indistinguishable concurrent attempts until reconciled.
+        fingerprint = hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest()
+        db.execute("""CREATE TABLE IF NOT EXISTS delivery_refs (
+            event TEXT, revision TEXT, ref TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL,
+            PRIMARY KEY(event, revision))""")
+        if db.execute("""SELECT 1 FROM delivery_refs r JOIN deliveries d USING(event,revision)
+                         WHERE r.fingerprint=? AND d.status IN ('pending','abandoned_unverified')
+                         AND abs(julianday(d.at)-julianday(?))*86400 <= 150""",
+                      (fingerprint, datetime.now(UTC).isoformat())).fetchone():
+            raise EventConflict("ambiguous duplicate payload")
+        db.execute("INSERT INTO delivery_refs VALUES (?,?,?,?)", (event, revision, reference, fingerprint))
+        expected["local_ref"] = reference
         db.execute("INSERT OR REPLACE INTO delivery_evidence VALUES (?, ?, ?)",
                    (event, revision, json.dumps(expected)))
         claimed = db.execute(
@@ -236,6 +248,8 @@ def send(db, event, revision, body, *, post=None, entries=(), snapshot=None, col
                                      (event, revision)).rowcount
                 if deleted:
                     db.execute("DELETE FROM delivery_evidence WHERE event = ? AND revision = ?", (event, revision))
+                    db.execute("DELETE FROM delivery_refs WHERE event=? AND revision=? AND ref=?",
+                               (event, revision, reference))
                     if snapshot is not None:
                         db.execute("DELETE FROM briefing_payloads WHERE event = ?", (event,))
                         db.execute("DELETE FROM quality_briefs WHERE event = ?", (event,))
@@ -245,7 +259,7 @@ def send(db, event, revision, body, *, post=None, entries=(), snapshot=None, col
     message_id = verify_receipt(receipt, expected)
     with db:
         # A human may have closed the reservation while the receipt was in flight.
-        mark_sent(db, event, revision, message_id)
+        mark_sent(db, event, revision, message_id, reference=expected.get("local_ref"))
     print("sent")
     return 0
 
@@ -272,7 +286,7 @@ def briefing_today():
     return datetime.now(KST).date()
 
 
-def briefing_payload(card, report, *, strict=False):
+def briefing_payload(card, report, *, strict=False, legacy=False):
     if not isinstance(card.get("fields", []), list):
         raise ValueError("invalid briefing fields")
     card = {**card, "title": card["title"].strip(), "description": card["description"].strip(),
@@ -282,7 +296,7 @@ def briefing_payload(card, report, *, strict=False):
         raise ValueError("unknown layout")
     color = None
     if card.get("layout") == "mobile":
-        card, color = render(card)
+        card, color = render(card, legacy=legacy)
     fields = card.get("fields", [])
     if not isinstance(fields, list) or len(fields) > 3:
         raise ValueError("invalid briefing fields")
@@ -309,7 +323,8 @@ def briefing_payload(card, report, *, strict=False):
         raise ValueError("briefing embed too long")
     embed["fields"] = [{"name": field["name"], "value": field["value"], "inline": False}
                        for field in fields]
-    embed["footer"] = {"text": "다음 메시지에서 Markdown 전문을 열 수 있어요."}
+    if legacy:
+        embed["footer"] = {"text": "다음 메시지에서 Markdown 전문을 열 수 있어요."}
     if re.search(r"discord(?:app)?\.com/api/webhooks/", json.dumps(body), re.I):
         raise ValueError("webhook in briefing card")
     if not report.strip() or len(report) > MAX_REPORT_BYTES:
@@ -373,8 +388,12 @@ def send_brief(db, day, slot, card=None, report=None, *, strict=False):
     return send(db, event, "report", (filename, row[0]), post=multipart_report)
 
 
-def mark_sent(db, event, revision, message_id):
+def mark_sent(db, event, revision, message_id, *, reference=None):
     db.execute("BEGIN IMMEDIATE")
+    if reference and not db.execute(
+            "SELECT 1 FROM delivery_refs WHERE event=? AND revision=? AND ref=?",
+            (event, revision, reference)).fetchone():
+        raise ValueError("delivery attempt changed")
     if db.execute("SELECT 1 FROM deliveries WHERE message_id = ? AND (event, revision) <> (?, ?)",
                   (message_id, event, revision)).fetchone():
         raise ValueError("message already belongs to another delivery")
@@ -459,6 +478,15 @@ def confirm_delivery(db, event, revision, message_id):
     expected = json.loads(evidence[0])
     if expected.get("webhook_id", hook_id) != hook_id:
         raise ValueError("delivery used a different webhook")
+    if "local_ref" in expected:
+        row = db.execute("""SELECT d.at,r.ref FROM deliveries d JOIN delivery_refs r USING(event,revision)
+                            WHERE d.event=? AND d.revision=?""", (event, revision)).fetchone()
+        if not row or row[1] != expected["local_ref"]:
+            raise ValueError("reservation reference mismatch")
+        # Compare the message creation time, never the (possibly much later) lookup time.
+        created = datetime.fromisoformat(receipt.get("timestamp", "").replace("Z", "+00:00"))
+        if created.tzinfo is None or not -30 <= (created - datetime.fromisoformat(row[0])).total_seconds() <= 120:
+            raise ValueError("receipt outside reservation window")
     verify_receipt(receipt, expected)
     if "filename" in expected:
         digest = expected.get("sha256")
@@ -470,7 +498,7 @@ def confirm_delivery(db, event, revision, message_id):
         verify_attachment(receipt, expected["size"], digest)
     with db:
         # A human may have closed the reservation while the receipt was in flight.
-        mark_sent(db, event, revision, message_id)
+        mark_sent(db, event, revision, message_id, reference=expected.get("local_ref"))
     print("confirmed")
 
 
@@ -509,6 +537,8 @@ def recover_brief(db, day, slot, card, report, ids):
     first = datetime.combine(day, datetime.min.time(), KST) + timedelta(minutes=450 if slot == "0730" else 780)
     if stamps[0] < first or stamps[0].astimezone(KST).date() != day or stamps[1] < stamps[0]:
         raise ValueError("receipt does not match briefing slot")
+    if re.fullmatch(r"발송 참조 [0-9a-f]{32}", card_receipt.get("content", "")):
+        body = briefing_payload(card, report, strict=True, legacy=True)
     verify_receipt(card_receipt, {"content": card_receipt.get("content"), "embeds": body["embeds"]})
     filename = f"security-brief-{day.isoformat()}-{slot}.md"
     verify_receipt(report_receipt, {"content": report_receipt.get("content"),
@@ -780,7 +810,6 @@ def main(argv=None):
                 or card["fields"][0].get("event", "").lower() != entries[0][0]):
             raise ValueError("urgent event and card fields required")
         body = briefing_payload(card, b"urgent", strict=True)
-        body["embeds"][0].pop("footer")
         if args.dry_run:
             if args.claim or args.candidate:
                 with closing(sqlite3.connect(args.state.resolve().as_uri() + "?mode=ro", uri=True)) as db:

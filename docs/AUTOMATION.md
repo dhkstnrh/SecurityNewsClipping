@@ -164,3 +164,9 @@ Use `python -B -m src.checkpoints PRIVATE/YYYY-MM-DD-0730/draft.json PRIVATE/YYY
 Inspect `urgent_discord.py unresolved` and verify receipts with confirm. Only a human operator may close an unverified reservation with `abandon-unverified`, evidence, a reason, explicit acceptance of duplicate risk and interactive approval. Restrict terminal access separately. Never retry the original. A new material follow-up may proceed and a verified late receipt can still be linked. Preserve the four reusable chats, existing alert rules and manual review thresholds.
 
 Use a new private directory for each date and slot. Replace PRIVATE and the date, quote paths and use 1300 throughout for afternoon runs. An existing snapshot is refused before collection. Reuse a completed snapshot only for its own slot. The Korean report footer must explain each unknown coverage interval and distinguish undated Trending lists. See the [example](../examples/report.md). Review candidates appear in at most four completed editions. Interactive approval records a reviewer and local account but cannot authenticate a human. Isolated mode also requires the digest from an independent dry run. See [operations](AUTOMATION.md) before rollback.
+
+## 발송 식별과 복구
+
+신규 메시지는 카드 본문을 비우고 첨부 메시지에 Markdown 전문만 표시한다. 카드와 첨부마다 별도 UUID를 delivery_refs에 보관한다. 같은 사건과 버전의 중복은 기존 deliveries와 편집 장부가 차단한다. 전송 후 결과가 불확실하면 같은 내용을 다시 보내지 않는다.
+
+confirm은 지정된 메시지 ID로 조회한다. 웹훅·채널·메시지 ID와 카드 내용 또는 파일 이름·크기·SHA-256을 검증한다. 새 기록은 예약 시각 30초 전부터 120초 후까지 생성된 메시지만 받는다. 조회 시각은 제한하지 않는다. 이 시간대에 구별할 수 없는 미확정 중복 요청은 거절한다. 서버로 내부 UUID를 보내지 않으므로 별도 환경에서 같은 웹훅으로 동일한 내용을 동시에 보낸 경우에는 자동으로 구별할 수 없다. ID에 확신이 없으면 보류한다. 구형 미확정 기록은 기존 표시 문구를 정확히 대조하고 기존 카드를 원래 양식으로 복구한다.

@@ -1,4 +1,64 @@
 {
+  "title": "보안 브리핑 예시 · 2026-12-11 13:00 KST",
+  "description": "2026-12-10 13:00~2026-12-11 13:00 KST · 국내 1건 · 해외 0건\n핵심 1건",
+  "fields": [
+    {
+      "name": "예시 기관 고객정보 노출",
+      "value": "• 고객 320명의 배송지와 연락처가 노출됐습니다.\n• 배송 상태는 문자 링크 대신 공식 앱에서 확인하세요.\n• [예시 기관의 조사 결과](https://example.org/security/incident-update)",
+      "event": "example-organization-incident"
+    }
+  ],
+  "events": [
+    {
+      "event": "example-organization-incident",
+      "revision": "scope-320-address-phone",
+      "mode": "update",
+      "summary": "가상 사례이며 대상 범위를 320명으로 확인. [예시 기관의 조사 결과](https://example.org/security/incident-update)",
+      "official_at": "2026-12-11T10:00:00+09:00",
+      "aliases": [
+        "example-org-notice-001"
+      ],
+      "canonical_title": "Example Organization Customer Data Incident",
+      "importance": {
+        "exploitation": {
+          "level": "unknown",
+          "reason": "외부 열람은 조사 중이다."
+        },
+        "domestic_impact": {
+          "level": "limited",
+          "reason": "국내 배송 서비스 이용 고객이 영향을 받았다. [예시 기관의 조사 결과](https://example.org/security/incident-update)"
+        },
+        "damage": {
+          "level": "limited",
+          "reason": "320명의 배송지와 연락처가 공개됐다. [예시 기관의 조사 결과](https://example.org/security/incident-update)"
+        },
+        "research": {
+          "level": "unknown",
+          "reason": "별도 연구 근거는 공개되지 않았다."
+        }
+      },
+      "changes": [
+        {
+          "kind": "impact",
+          "field": "affected-people",
+          "before": "미공개",
+          "after": "320명",
+          "source": "[예시 기관의 조사 결과](https://example.org/security/incident-update)"
+        },
+        {
+          "kind": "cause",
+          "field": "root-cause",
+          "before": null,
+          "after": "외부 공개 권한 설정 오류",
+          "source": "[예시 기관의 조사 결과](https://example.org/security/incident-update)"
+        }
+      ],
+      "region": "국내",
+      "category": "사고",
+      "status": "new"
+    }
+  ],
+  "layout": "mobile",
   "collection": {
     "start": "2026-12-10T13:00:00+09:00",
     "cutoff": "2026-12-11T13:00:00+09:00",
@@ -347,65 +407,5 @@
       ]
     },
     "reviews": []
-  },
-  "title": "일간 보안 브리핑 · 2026-12-11 오후 13:00 (KST)",
-  "description": "2026-12-10 13:00~2026-12-11 13:00 KST · 국내 1건 · 해외 0건\n📌 핵심 1건 · 가상 예시",
-  "fields": [
-    {
-      "name": "예시 기관 고객정보 노출",
-      "value": "• 예시 기관이 고객 **320명**의 배송지와 연락처가 노출됐다고 확인했다.\n• 배송사 사칭 문자로 추가 정보를 요청할 수 있어 문자 링크 대신 공식 앱에서 배송 상태를 확인한다.\n• 기관은 공개 권한을 회수했고 실제 외부 열람 여부를 조사 중이다.\n• [예시 기관의 조사 결과](https://example.org/security/incident-update)",
-      "event": "example-organization-incident"
-    }
-  ],
-  "events": [
-    {
-      "event": "example-organization-incident",
-      "revision": "scope-320-address-phone",
-      "mode": "update",
-      "summary": "가상 사례이며 대상 범위를 320명으로 확인. [예시 기관의 조사 결과](https://example.org/security/incident-update)",
-      "official_at": "2026-12-11T10:00:00+09:00",
-      "aliases": [
-        "example-org-notice-001"
-      ],
-      "canonical_title": "Example Organization Customer Data Incident",
-      "importance": {
-        "exploitation": {
-          "level": "unknown",
-          "reason": "외부 열람은 조사 중이다."
-        },
-        "domestic_impact": {
-          "level": "limited",
-          "reason": "국내 배송 서비스 이용 고객이 영향을 받았다. [예시 기관의 조사 결과](https://example.org/security/incident-update)"
-        },
-        "damage": {
-          "level": "limited",
-          "reason": "320명의 배송지와 연락처가 공개됐다. [예시 기관의 조사 결과](https://example.org/security/incident-update)"
-        },
-        "research": {
-          "level": "unknown",
-          "reason": "별도 연구 근거는 공개되지 않았다."
-        }
-      },
-      "changes": [
-        {
-          "kind": "impact",
-          "field": "affected-people",
-          "before": "미공개",
-          "after": "320명",
-          "source": "[예시 기관의 조사 결과](https://example.org/security/incident-update)"
-        },
-        {
-          "kind": "cause",
-          "field": "root-cause",
-          "before": null,
-          "after": "외부 공개 권한 설정 오류",
-          "source": "[예시 기관의 조사 결과](https://example.org/security/incident-update)"
-        }
-      ],
-      "region": "국내",
-      "category": "사고",
-      "status": "new"
-    }
-  ],
-  "layout": "mobile"
+  }
 }

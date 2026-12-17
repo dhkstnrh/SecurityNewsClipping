@@ -37,6 +37,12 @@ python3 -m venv .venv
 
 매일 07:30과 13:00 KST에 한국어 정기판을 보내고, 긴급한 소식은 속보로 보낼 수 있습니다. [카드 예시](examples/card.json)와 [전문 예시](examples/report.md)를 확인하세요.
 
+> **1. 예시 기관 고객정보 노출**<br>
+> 국내 · 사고 · Medium · 신규<br>
+> 고객 320명의 배송지와 연락처가 노출됐습니다.
+
+카드 다음 메시지에는 `Markdown 전문`과 파일만 표시합니다. 발송 식별자는 내부 장부에 보관합니다.
+
 - [Discord 설정](docs/CONFIGURATION.md)에서 웹훅 URL과 채널 ID를 준비하세요.
 - [예약 설정](docs/AUTOMATION.md)에 따라 Orca CLI를 연결하고 Codex 로그인, 편집 스킬 설치, 전용 대화 지정을 마치세요.
 

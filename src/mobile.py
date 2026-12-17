@@ -62,7 +62,16 @@ def events(card):
     return [item for item in card["events"] if item.get("mode") != "digest"]
 
 
-def render(card):
+def plain(text):
+    """Accept historical emoji labels while keeping the new display text-only."""
+    for label in (*REGIONS.values(), *TYPES.values(), *STATUS.values(), *(v[0] for v in LEVELS)):
+        text = text.replace(label, label.split(" ", 1)[1])
+    for token in ("📌", "🔍", "⏱️", "📊", "🛠️", "⚠️", "🔬", "💡", "🔗"):
+        text = text.replace(token + " ", "")
+    return text
+
+
+def render(card, *, legacy=False):
     items = {item["event"].lower(): item for item in events(card)}
     fields = []
     security_count = sum(item.get("topic") != "it" for item in items.values())
@@ -90,6 +99,9 @@ def render(card):
             raise ValueError("invalid mobile headline")
         label = badge(item)
         title = f"{index}. {REGIONS[item['region']]} · {TYPES[item['category']]} | {name}"
+        if not legacy:
+            title = f"{index}. {name}"
+            label = f"{item['region']} · {item['category']} · {plain(label)}"
         fields.append({**field, "name": title + "\n" + label})
         grades.append(priority(item))
     if items and not fields:
@@ -98,8 +110,10 @@ def render(card):
     summary = f"국내 {counts['국내']}건 · 해외 {counts['해외']}건"
     if ("KST" not in card["title"] or summary not in card["description"]
             or not re.search(r"\d{2}:\d{2}.*[~–].*\d{2}:\d{2}", card["description"])
-            or f"📌 핵심 {len(fields)}건" not in card["description"]):
+            or not re.search(rf"(?:^|\s)핵심 {len(fields)}건", card["description"])):
         raise ValueError("mobile header requires KST, counts and highlights")
+    if not legacy:
+        card = {**card, "description": card["description"].replace("📌 핵심", "핵심")}
     return {**card, "fields": fields}, LEVELS[max(grades, default=0)][1]
 
 
@@ -114,8 +128,8 @@ def validate_mobile_report(card, text):
         raise ValueError("place security coverage before IT")
     security_counts = Counter(item["region"] for item in security)
     groups = Counter((item.get("topic", "security"), item["region"], item["category"]) for item in items)
-    text = text.replace("\r\n", "\n")
-    header, marker, rest = text.partition("\n## 📌 핵심\n")
+    text = plain(text.replace("\r\n", "\n"))
+    header, marker, rest = text.partition("\n## 핵심\n")
     body, footer, details = rest.rpartition("\n## 수집 상태\n")
     if (not header.startswith("# ") or "KST" not in header or not marker or not footer
             or not re.search(r"\d{2}:\d{2}.*[~–].*\d{2}:\d{2}", header)
@@ -142,7 +156,7 @@ def validate_mobile_report(card, text):
         else:
             expected_region = f"## {REGIONS[area]} ({security_counts[area]}건)"
             expected_category = f"### {TYPES[kind]} ({group_size}건)"
-        if region != expected_region or category != expected_category:
+        if region != plain(expected_region) or category != plain(expected_category):
             raise ValueError("incorrect region, type or count")
         issue = re.split(r"(?m)^#{2,3} ", section)[0]
         lines = issue.splitlines()
@@ -154,12 +168,12 @@ def validate_mobile_report(card, text):
             if len(lines) < 2 or not lines[1].startswith("> " + day + " "):
                 raise ValueError("scheduled period conflict")
         if (len(lines) < 3 or not re.match(r"> \d{4}-\d{2}-\d{2} .+", lines[1])
-                or not lines[1].endswith(" · " + badge(item)) or "🔍 개요" not in issue or "🔗 원문" not in issue
-                or not direct_link(issue.split("🔗 원문", 1)[1])):
+                or not lines[1].endswith(" · " + plain(badge(item))) or "개요" not in issue or "원문" not in issue
+                or not direct_link(issue.split("원문", 1)[1])):
             raise ValueError("missing publication context, overview or evidence")
-        if topic == "it" and ("사용자 영향" not in issue or not original_link(issue.split("🔗 원문", 1)[1])):
+        if topic == "it" and ("사용자 영향" not in issue or not original_link(issue.split("원문", 1)[1])):
             raise ValueError("IT coverage requires user impact and original announcement")
-        required = {"사고": ("📊 피해", "🛠️ 대응", "⚠️ 2차 피해"),
+        required = {"사고": ("피해", "대응", "2차"),
                     "취약점": ("영향 버전", "실제 악용", "패치"),
                     "연구": ("방법", "분모", "한계", "실무 영향"),
                     "정책": ("대상", "시점", "실무 영향")}

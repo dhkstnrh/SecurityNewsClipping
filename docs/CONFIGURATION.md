@@ -28,7 +28,7 @@ python -B urgent_discord.py post EVENT REVISION card.json --claim CLAIM --candid
 ## SQLite 이전과 롤백
 
 - 초기 상태는 프로젝트에 상대적인 `.urgent-news/queue.sqlite3`이다. 두 helper와 모니터는 `SECURITY_NEWS_STATE`를 공통으로 사용한다. 실습은 각 CLI의 `--state`로 임시 파일을 지정한다.
-- 무중복 전환은 먼저 기존 예약 두 개를 비활성화하고 실행 중인 에이전트가 없는 것을 확인한다. `history --pending`의 각 단계는 Discord에서 해당 메시지 ID를 찾아 `confirm 사건키 버전키 메시지ID`로 대조한다. 정기판의 버전키는 `card` 또는 `report`이다. 확인에는 채널·웹훅·메시지 ID·시도별 참조와 카드 제목·설명·행 또는 첨부 이름·크기·원본 SHA-256이 필요하다. 구형 pending은 원문 스냅샷이 남아 해시를 대조할 수 있을 때만 확정한다. 영수증 근거가 없는 구형 pending은 운영 검토 대상으로 보존한다.
+- 무중복 전환은 먼저 기존 예약 두 개를 비활성화하고 실행 중인 에이전트가 없는 것을 확인한다. `history --pending`의 각 단계는 Discord에서 해당 메시지 ID를 찾아 `confirm 사건키 버전키 메시지ID`로 대조한다. 정기판의 버전키는 `card` 또는 `report`이다. 확인에는 채널·웹훅·메시지 ID·장부의 시도별 참조·메시지 생성 시각(구버전은 발송 참조 문구)과 카드 제목·설명·행 또는 첨부 이름·크기·원본 SHA-256이 필요하다. 구형 pending은 원문 스냅샷이 남아 해시를 대조할 수 있을 때만 확정한다. 영수증 근거가 없는 구형 pending은 운영 검토 대상으로 보존한다.
 - SQLite는 Python의 `Connection.backup()`을 써 잠금·WAL을 포함한 일관된 사본을 만든다. 다음 명령에서 파일 경로는 프로젝트 외부의 보호된 절대 경로로 바꾸고 목적지가 비어 있는지 확인한다.
 
 **Windows PowerShell**

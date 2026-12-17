@@ -356,3 +356,41 @@ class Candidate(unittest.TestCase):
             digest = output.getvalue().splitlines()[-1]
             self.assertEqual(send.run(args + ["--approved-sha256", digest]), 0)
         self.assertEqual(self.db.execute("SELECT reviewer FROM reconciliation_actor").fetchone()[0], "fixture")
+
+    def test_legacy_reference_is_still_required(self):
+        mid = "1" * 18
+        metadata = {"channel_id": send.CHANNEL, "id": "mock"}
+        original = "발송 참조 " + "a" * 32
+        expected = {"content": original, "embeds": [{"title": "legacy"}], "webhook_id": "mock"}
+        with self.db:
+            self.db.execute("INSERT INTO deliveries VALUES (?, 'card','pending','old',NULL)", (SLOT,))
+            self.db.execute("INSERT INTO delivery_evidence VALUES (?, 'card',?)", (SLOT, json.dumps(expected)))
+        correct = dict(expected, id=mid, channel_id=send.CHANNEL)
+        with patch.object(send, "webhook", return_value="mock"), patch.object(
+                send, "discord", side_effect=[metadata, dict(correct, content=""), metadata, correct]):
+            with self.assertRaisesRegex(ValueError, "reference mismatch"):
+                send.confirm_delivery(self.db, SLOT, "card", mid)
+            send.confirm_delivery(self.db, SLOT, "card", mid)
+        self.assertEqual(self.db.execute("SELECT status FROM deliveries").fetchone()[0], "sent")
+
+    def test_compact_and_historical_card_shapes(self):
+        self.card["description"] = self.card["description"].replace("핵심", "📌 핵심")
+        legacy = send.briefing_payload(self.card, self.report.encode(), legacy=True)["embeds"][0]
+        current = send.briefing_payload(self.card, self.report.encode())["embeds"][0]
+        self.assertIn("🇰🇷 국내 · 🚨 사고", legacy["fields"][0]["name"])
+        self.assertIn("footer", legacy)
+        self.assertNotIn("footer", current)
+        self.assertNotIn("📌", current["description"])
+        self.assertEqual(legacy["color"], current["color"])
+        self.assertIn("국내 · 사고 · Medium · 신규", current["fields"][0]["name"])
+
+    def test_duplicate_ambiguous_attempt_blocked(self):
+        body = send.checked_card({"title": "fixture", "description": "same"})
+        with patch.object(send, "webhook", return_value="mock"), patch.object(
+                send, "discord", return_value={"channel_id": send.CHANNEL, "id": "mock"}), \
+                patch.object(send, "request_discord", side_effect=TimeoutError()) as post:
+            with self.assertRaises(TimeoutError):
+                send.send(self.db, "one", "v1", body, post=post)
+            with self.assertRaisesRegex(editorial.EventConflict, "ambiguous"):
+                send.send(self.db, "two", "v1", body, post=post)
+            post.assert_called_once()

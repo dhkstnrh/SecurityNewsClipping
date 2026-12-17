@@ -36,9 +36,9 @@ class MobileTests(unittest.TestCase):
         self.card["description"] = "07:30~13:00 KST · 국내 1건 · 해외 1건\n📌 핵심 2건"
         embed = self.embed()
         self.assertEqual(embed["color"], LEVELS[3][1])
-        self.assertIn("🟡 Medium · 🆕 신규", embed["fields"][0]["name"])
-        self.assertIn("🔴 Critical 즉시대응 · 🔄 업데이트", embed["fields"][1]["name"])
-        self.assertIn("🌐 해외 · 🏭 OT", embed["fields"][1]["name"])
+        self.assertIn("Medium · 신규", embed["fields"][0]["name"])
+        self.assertIn("Critical 즉시대응 · 업데이트", embed["fields"][1]["name"])
+        self.assertIn("해외 · OT", embed["fields"][1]["name"])
         self.assertFalse(any(field["inline"] for field in embed["fields"]))
 
     def test_unknown_and_unsubstantiated_immediate_action(self):
@@ -64,7 +64,7 @@ class MobileTests(unittest.TestCase):
             with self.assertRaises(EventConflict):
                 verify_status(db, manifest(self.card))
             change["before"] = "진행 중"
-            self.assertIn("✅ 조치 완료", self.embed()["fields"][0]["name"])
+            self.assertIn("조치 완료", self.embed()["fields"][0]["name"])
             reserve(db, "daily:next", "card", manifest(self.card))
 
     def test_update_requires_a_previous_delivery(self):
@@ -105,7 +105,7 @@ class MobileTests(unittest.TestCase):
         discord.validated_brief(friday, "1300", self.card, self.report)
         text = self.report.decode().replace("\r\n", "\n")
         discord.validated_brief(friday, "1300", self.card, text.replace("\n", "\r\n").encode())
-        for key in ["신선도", "지난 7일 종합", "🇰🇷 국내 (1건)", "📊 피해", "🟡 Medium", "🔗 원문"]:
+        for key in ["신선도", "지난 7일 종합", "국내 (1건)", "피해", "Medium", "원문"]:
             with self.assertRaises(ValueError, msg=key):
                 discord.validated_brief(friday, "1300", self.card, text.replace(key, "").encode())
 
