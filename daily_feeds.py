@@ -1,6 +1,7 @@
 """Read the public feeds for one briefing slot without opening the urgent queue."""
 
 import argparse
+import re
 import json
 import sys
 import tempfile
@@ -13,7 +14,7 @@ from pathlib import Path
 from urgent_collector import FEEDS, KST, UTC, MAX_ITEMS, scan_feeds
 from src.editorial import briefing_window
 from src.trends import WEEKLY
-from src.review import SITES, required
+from src.review import SITES, required, discovery_tasks
 from src.checkpoints import prior_checks, BACKFILL, OVERLAP
 
 OUTPUT_BYTES = 2 * 1024 * 1024
@@ -99,8 +100,59 @@ def write_pages(articles):
         raise
 
 
+def patch_reviews(path, cutoff, articles):
+    """Revisit held notices on subsequent editions, within the original seven-day window."""
+    import hashlib
+    tasks = {}
+    def key_for(url):
+        return "patch:" + hashlib.sha256(url.encode()).hexdigest()[:20]
+
+    if path.exists():
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_log'").fetchone():
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='candidates'").fetchone():
+                    bounds = [(cutoff - BACKFILL).astimezone(UTC).isoformat(), cutoff.astimezone(UTC).isoformat()]
+                    for raw, evidence, stamp in db.execute("""SELECT c.content,r.evidence,c.observed
+                            FROM candidates c JOIN review_log r ON c.id=r.subject
+                            WHERE c.disposition='rejected' AND c.observed>? AND c.observed<=?
+                            AND r.source='rejected'""", bounds):
+                        if json.loads(evidence).get("grade") in ("High", "Critical"):
+                            item = json.loads(raw)
+                            if item.get("source") == "boannews" and item["url"].lower().endswith("/articleview.html"):
+                                continue  # ambiguous legacy links remain separate in the audit index
+                            tasks[key_for(item["url"])] = {"title": item["title"], "url": item["url"],
+                                                           "first": stamp}
+                lower, upper = [d.strftime("daily:%Y-%m-%d:%H%M") for d in (cutoff - BACKFILL, cutoff)]
+                for key, raw in db.execute("""SELECT source,evidence FROM review_log
+                        WHERE subject > ? AND subject < ? AND source LIKE 'patch:%'
+                        ORDER BY subject,rowid""", (lower, upper)):
+                    prior = json.loads(raw)
+                    if "notice" not in prior:
+                        continue
+                    tasks.pop(key, None)
+                    unseen = (prior["decision"] == "제외" and prior.get("prior") in ("없음", "미확인")
+                              and prior.get("reason", "").startswith(("범위외 · ", "대체 · ")))
+                    if (unseen or prior["decision"] == "보류") and datetime.fromisoformat(
+                            prior["notice"]["first"]) > cutoff - BACKFILL:
+                        tasks[key] = prior["notice"]
+    for item in articles:
+        url = item["url"]
+        if item["source"] in ("php", "nodejs", "project-zero", "xint", "theori") or (item["source"] in ("kisa", "asec") and
+                re.search(r"보안\s*업데이트|보안\s*패치", item["title"])):
+            key = key_for(url)
+            tasks.setdefault(key, {"title": item["title"], "url": url, "first": cutoff.isoformat()})
+    return tasks
+
+
 def collect(path, day, slot, now, *, weekly=False, pages=False):
-    window = briefing_window(path, day, slot, include_basis=True)
+    if slot == "manual":
+        end = now.astimezone(KST).replace(second=0, microsecond=0)
+        if end.date() != day or not pages:
+            raise ValueError("manual requires today's date and --pages")
+        window = {"start": end.replace(hour=0, minute=0).isoformat(),
+                  "cutoff": end.isoformat(), "window_basis": "manual"}
+    else:
+        window = briefing_window(path, day, slot, include_basis=True)
     cutoff = datetime.fromisoformat(window["cutoff"])
     start = datetime.fromisoformat(window["start"]) if window["start"] else cutoff - timedelta(hours=24)
     if now < cutoff:
@@ -111,6 +163,8 @@ def collect(path, day, slot, now, *, weekly=False, pages=False):
 
     def floor(source):
         overlap = timedelta(days=1) if source in {"kakao-tech", "gcp"} else OVERLAP
+        if source in ("php", "nodejs") and source not in checks:
+            return min(start, end - BACKFILL)
         if not checks and window["window_basis"] == "24h_fallback":
             return start
         return min(start, max(end - BACKFILL, min(start, checks.get(source, start)) - overlap))
@@ -186,7 +240,11 @@ def collect(path, day, slot, now, *, weekly=False, pages=False):
               "search_tasks": search_tasks(sources, start, end), "eligible_count": len(articles)}
     result["collection"] = {"start": start.isoformat(), "cutoff": cutoff.isoformat(),
                             "sources": {key: [row["status"], row["checked_at"]] for key, row in sources.items()}}
+    result["discovery_tasks"] = discovery_tasks(start, end)
     data = result["collection"]
+    if slot == "manual":
+        data["manual"] = True
+    data["patch_reviews"] = patch_reviews(path, cutoff, articles)
     data["coverage"] = {key: [row["coverage_unknown"], row["oldest"], row["review_from"], row["row_warning"]]
                         for key, row in sources.items()}
     data["counts"] = {key: [row["parsed"], row["duplicates"], row["selected"], row["latest"]]
@@ -233,7 +291,7 @@ def main():
     parser.add_argument("--pages", action="store_true", help="Write private JSON pages and print their manifest")
     parser.add_argument("--weekly", action="store_true", help="Also inspect GitHub Trending weekly")
     parser.add_argument("date", type=date.fromisoformat)
-    parser.add_argument("slot", choices=["0730", "1300"])
+    parser.add_argument("slot", choices=["0730", "1300", "manual"])
     args = parser.parse_args()
     from contextlib import nullcontext
     from src.checkpoints import cleanup
@@ -244,6 +302,9 @@ def main():
         with (args.snapshot.open("x", encoding="utf8") if args.snapshot else nullcontext()) as stream:
             result = collect(args.state, args.date, args.slot, datetime.now(UTC), weekly=args.weekly, pages=args.pages)
             if stream:
+                if args.pages:
+                    from src.audit import begin
+                    begin(args.snapshot.parent, result, args.state)
                 json.dump(result, stream, ensure_ascii=False)
     except FileExistsError:
         parser.error("snapshot already exists; choose a fresh private slot directory")

@@ -11,7 +11,8 @@ SITES = {"S2W": "s2w.inc", "Mandiant": "cloud.google.com/blog/topics/threat-inte
 CVE = re.compile(r"\bCVE-\d{4}-\d{4,}\b", re.I)
 
 
-FALLBACK = {"cert-eu": "cert.europa.eu/publications/security-advisories",
+FALLBACK = {"php": "www.php.net", "nodejs": "nodejs.org/en/blog/vulnerability",
+            "cert-eu": "cert.europa.eu/publications/security-advisories",
             "xint": "xint.io/blog", "theori": "theori.io/blog",
             "project-zero": "projectzero.google", "talos": "blog.talosintelligence.com",
             "unit42": "unit42.paloaltonetworks.com", "wiz": "wiz.io/blog",
@@ -64,6 +65,89 @@ def review(row, now, start, *, outlet=None):
         check(row["grade"] != "미확인")
 
 
+DESKS = {
+    "P1": ("실제 악용 긴급 피해 긴급 조치", "active exploitation emergency mitigation major disruption"),
+    "P2": ("주요 소프트웨어 보안 패치 업데이트", "vendor security releases patches advisories"),
+    "P3": ("침해 사고 유출 통지 보안 연구", "incident disclosure breach notification security research"),
+    "P4": ("정책 업계 AI 개발 도구 클라우드 출시", "technology policy industry developer cloud AI releases"),
+}
+
+
+def discovery_tasks(start, end):
+    """Open web prompts are independent of the fixed feed list."""
+    return [{"desk": desk, "area": area, "q": query,
+             "lookback": (end - timedelta(days=7)).isoformat(),
+             "start": start.isoformat(), "end": end.isoformat()}
+            for desk, queries in DESKS.items() for area, query in zip(("국내", "해외"), queries)]
+
+
+def edition(card, report, start, now):
+    """Reconcile an independent shortlist with reader-visible stories, never card fields."""
+    from src.editorial import LINK
+    plan = card.get("edition_plan")
+    if not isinstance(plan, dict) or set(plan) != set(DESKS):
+        raise ValueError("missing P1-P4 inventory")
+    articles = [i for i in card["events"] if i.get("mode") != "digest"]
+    body, marker, footer = report.replace("\r\n", "\n").partition("\n**📡 수집 현황**\n")
+    sections = re.split(r"(?m)^#### \d+\. ", body)[1:]
+    check(marker and len(sections) == len(articles))
+    expected = {}
+    stats = {}
+    for tier, group in plan.items():
+        check(set(group) == {"국내", "해외", "eligible", "excluded"})
+        states = []
+        for area in ("국내", "해외"):
+            entry = group[area]
+            state = entry["state"]
+            check(state in ("확인", "실패", "미수집", "제한"))
+            phrase(entry["note"], 300)
+            if state == "미수집":
+                check(entry["at"] is None and entry["query"] is None)
+            else:
+                stamp = datetime.fromisoformat(entry["at"])
+                check(stamp.tzinfo and start <= stamp <= now)
+                phrase(entry["query"], 400)
+            states.append(area + " " + state)
+        if all(s.endswith(" 확인") for s in states):
+            check(group["국내"]["query"] != group["해외"]["query"])
+        check(isinstance(group["eligible"], list) and isinstance(group["excluded"], list))
+        for row in group["excluded"]:
+            check(row["why"] in ("중복", "미확인", "무관"))
+            phrase(row["reason"], 300)
+            phrase(row["candidate"], 350)
+        for row in group["eligible"]:
+            key = phrase(row["event"], 160).lower()
+            if key in expected:
+                raise ValueError("duplicate eligible event " + key)
+            expected[key] = (tier, phrase(row["title"], 240), phrase(row["url"], 1024))
+        n = len(group["eligible"])
+        stats[tier] = [n, 0]
+        status = " · ".join(states)
+        if not n:
+            status += " · " + ("적격 없음" if all(s.endswith(" 확인") for s in states) else "판단 제한")
+        line = f"- {tier} · 적격 {n} · 수록 {n} · {status}"
+        actual = [x for x in footer.splitlines() if x.startswith(f"- {tier} · ")]
+        if actual != [line]:
+            raise ValueError("expected coverage line " + line)
+    keys = {item["event"].lower() for item in articles}
+    if keys != set(expected) or len(keys) != len(articles):
+        raise ValueError("inventory mismatch " + ", ".join(sorted(keys ^ set(expected))))
+    adopted = {url for item in articles for _, url in links(item)}
+    for name, row in card.get("searches", {}).items():
+        if row["decision"] == "채택" and row["url"] not in adopted:
+            raise ValueError("inventory mismatch adopted source " + name)
+    for item, section in zip(articles, sections):
+        key = item["event"].lower()
+        tier, title, url = expected[key]
+        part = re.split(r"(?m)^---$|^#{2,3} ", section)[0]
+        refs = part.partition("**🔗 참고자료**")[2]
+        if (part.splitlines()[0] != title or url != item["review"]["url"]
+                or url not in [link for _, link in LINK.findall(refs)]):
+            raise ValueError("missing reader evidence " + key)
+        stats[tier][1] += 1
+    return stats
+
+
 def scheduled(card, now, daily, report=None):
     from src.mobile import priority
     start = now - timedelta(minutes=45)
@@ -80,14 +164,46 @@ def scheduled(card, now, daily, report=None):
         check(isinstance(searches, dict) and set(sites) <= set(searches) and len(searches) <= 100)
         for name, row in searches.items():
             phrase(name, 160)
-            check(not name.startswith("feed:"))
+            check(not name.startswith(("feed:", "patch:", "edition:")))
             review(row, now, start, outlet=sites.get(name))
             if report is not None and name in SITES:
-                footer = report.rpartition("## 수집 상태")[2]
+                from src.mobile import canonical
+                footer = canonical(report).rpartition("## 수집 상태")[2]
                 matching = [line for line in footer.splitlines() if line.startswith(
                     f"- {name} · {row['result']} · ")]
                 check(len(matching) == 1 and (not row["url"] or row["url"] in matching[0]))
-        data["searches"] = searches
+        data["searches"] = dict(searches)
+        if report is not None:
+            edition(card, report, start, now)
+            for tier, group in card["edition_plan"].items():
+                data["searches"]["edition:" + tier] = group
+        if "php" in data["sources"] or "nodejs" in data["sources"]:
+            check("patch_reviews" in data)
+        notices = data.get("patch_reviews", {})
+        decisions = card.get("patch_decisions", {})
+        for source, prefix in (("php", "https://www.php.net/"), ("nodejs", "https://nodejs.org/")):
+            if source in data.get("counts", {}):
+                check(sum(n["url"].startswith(prefix) for n in notices.values()) >= data["counts"][source][2])
+        check(isinstance(decisions, dict) and set(notices) == set(decisions))
+        for key, notice in notices.items():
+            from hashlib import sha256
+            check(key == "patch:" + sha256(phrase(notice["url"], 1024).encode()).hexdigest()[:20])
+            check(datetime.fromisoformat(notice["first"]) <= start)
+            phrase(notice["title"], 350)
+            row = decisions[key]
+            check(key.startswith("patch:") and key not in searches)
+            review(row, now, start)
+            check(len(row["reason"].strip()) >= 10)
+            if row["decision"] == "제외":
+                check(row["reason"].startswith(("중복 · ", "무관 · ")))
+                if row["reason"].startswith("중복 · "):
+                    check(row["prior"] not in ("없음", "미확인"))
+            if row["decision"] == "채택":
+                check(any(row["url"] in [url for _, url in links(item)] for item in card["events"]
+                          if item.get("mode") != "digest"))
+            elif row["decision"] == "제외":
+                check(row["result"] == "확인" and row["grade"] != "미확인")
+            data["searches"][key] = {**row, "notice": notice}
     for item in card.get("events", []):
         if item.get("mode") == "digest":
             continue
@@ -114,7 +230,7 @@ def links(item):
 
 def metadata(item, data):
     from src.editorial import KEY, original_link
-    for key in ("identity", "analysis_of", "review", "role", "supplier"):
+    for key in ("mitigation", "identity", "analysis_of", "review", "role", "supplier"):
         if key in item:
             data[key] = item[key]
     if "supplier" in item:

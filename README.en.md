@@ -1,6 +1,10 @@
 # Security News Clipping
 
-Daily editions check 42 sources plus official site searches. Cards retain verified products, CVEs and aliases. Track customers separately and allow one evidence-backed defensive analysis per major alert. Claimed ack and defer commands require `--evidence PRIVATE/review.json`, keyed by candidate ID. See the [review contract](docs/EDITORIAL-GUIDE.md) and [source limits](docs/SOURCES.md).
+Each headline starts with one severity dot. Text labels identify region, category, severity and status. Short bullets highlight impact and action. The report opens with key points, cites sources per story and closes with collection gaps.
+
+Every edition checks domestic and international sources for P1 emergencies, P2 major patches, P3 incidents and research, and P4 policy, industry and IT. All eligible stories must match report headlines and primary links. Failed checks differ from zero eligible results. The card highlights up to three stories. The report can also cover patches and research. PHP and Node.js reviews distinguish affected configurations from observed exploitation. Held notices return for review for up to seven days.
+
+Daily editions check 44 sources plus official site searches. Cards retain verified products, CVEs and aliases. Track customers separately and allow one evidence-backed defensive analysis per major alert. Claimed ack and defer commands require `--evidence PRIVATE/review.json`, keyed by candidate ID. See the [review contract](docs/EDITORIAL-GUIDE.md) and [source limits](docs/SOURCES.md).
 
 
 [한국어](README.md)
@@ -54,3 +58,7 @@ The next message shows only `Markdown 전문` and the file. Delivery references 
 [Operations in English](docs/AUTOMATION.md#operations) · [Sources](docs/SOURCES.md) · [Editorial guide](docs/EDITORIAL-GUIDE.md) · [Architecture](docs/ARCHITECTURE.md) · [Report a security issue](SECURITY.md)
 
 Code is [MIT licensed](LICENSE). Publishers’ terms apply to articles and feeds.
+
+[Editorial checks and five-edition review](docs/AUDIT.md) cover full titles, advisory mitigations, rejected alerts and a blind sample. Feed response, window coverage, decisions and inclusion are measured separately.
+
+Use UTF-8 files with `--file` for sources and search results in Windows PowerShell 5.1. Run `manual-preview` against a separate ledger for a manual roundup. Missing independent assessments remain unevaluated.

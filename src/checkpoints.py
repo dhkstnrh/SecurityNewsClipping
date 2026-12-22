@@ -41,7 +41,9 @@ def prior_checks(path, cutoff, *, counts=None):
             for source, start, end, status, event in db.execute("""
                 SELECT source, base, cutoff, status, event FROM source_checks
                 WHERE completed IS NOT NULL AND cutoff < ? ORDER BY cutoff""", (cutoff.isoformat(),)):
-                if status == "ok" or (event, source) in warnings:
+                if source in ("php", "nodejs") and status != "ok":
+                    checks.setdefault(source, datetime.fromisoformat(end) - BACKFILL)
+                elif status == "ok" or (event, source) in warnings:
                     checks[source] = datetime.fromisoformat(end)
                 else:
                     checks.setdefault(source, datetime.fromisoformat(start))
@@ -74,7 +76,8 @@ def validate(card, text, window, now):
     for status, checked in rows.values():
         if status not in ("ok", "failed", "partial") or not end <= datetime.fromisoformat(checked) <= min(now, end + timedelta(minutes=80)):
             raise ValueError("invalid source observation")
-    footer = text.partition("## 수집 상태")[2]
+    from src.mobile import canonical
+    footer = canonical(text).partition("## 수집 상태")[2]
     if any(not re.search(r"(?<![a-z0-9-])" + re.escape(source) + r"(?![a-z0-9-])", footer, re.I)
            for source, row in rows.items() if row[0] != "ok"):
         raise ValueError("invalid briefing header or feed footer")
@@ -118,8 +121,11 @@ def stage(db, event, data, report=b""):
     if data:
         from src.review import persist
         persist(db, event, data.get("searches", {}))
+        if "quality" in data:
+            persist(db, event, {"coverage:audit": data["quality"]})
         persist(db, event, {"feed:" + key: values for key, values in data.get("counts", {}).items()})
-        lines = report.decode("utf-8-sig").rpartition("## 수집 상태")[2].splitlines()
+        from src.mobile import canonical
+        lines = canonical(report.decode("utf-8-sig")).rpartition("## 수집 상태")[2].splitlines()
         for key, values in data.get("coverage", {}).items():
             label = "날짜 없음" if key in ("github-trending", WEEKLY) else "범위 미확인"
             note = next((line for line in lines if line.startswith(f"- {label} · {key} · ")), None)
@@ -177,6 +183,8 @@ if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("--cleanup", type=Path)
+    parser.add_argument("--inventory", type=Path)
+    parser.add_argument("--compare", type=Path, help="Compare compiled card with report without sending")
     parser.add_argument("card", type=Path, nargs="?")
     parser.add_argument("snapshot", type=Path, nargs="?")
     parser.add_argument("output", type=Path, nargs="?")
@@ -184,11 +192,33 @@ if __name__ == "__main__":
     if args.cleanup:
         cleanup(json.loads(args.cleanup.read_bytes()))
         raise SystemExit(0)
+    if args.compare:
+        from src.review import edition
+        if not args.card:
+            parser.error("compiled card required")
+        card = json.loads(args.card.read_bytes())
+        cutoff = datetime.fromisoformat(card["collection"]["cutoff"])
+        try:
+            stats = edition(card, args.compare.read_text(encoding="utf-8-sig"), cutoff, datetime.now(timezone.utc))
+        except (ValueError, KeyError, TypeError) as exc:
+            parser.error(str(exc))
+        print(json.dumps({"eligible_and_published": stats}, sort_keys=True))
+        raise SystemExit(0)
     if not all((args.card, args.snapshot, args.output)):
         parser.error("card snapshot output required")
     if args.output.exists():
         parser.error("card already exists; use a new name in this private slot directory")
     card = json.loads(args.card.read_bytes())
-    card["collection"] = json.loads(args.snapshot.read_bytes())["collection"]
+    snapshot = json.loads(args.snapshot.read_bytes())
+    card["collection"] = snapshot["collection"]
+    if "discovery_tasks" in snapshot and not args.inventory:
+        parser.error("supply the pre-edit inventory with --inventory")
+    if args.inventory:
+        if "edition_plan" in card:
+            parser.error("choose one inventory")
+        card["edition_plan"] = json.loads(args.inventory.read_bytes())
+    if "audit" in card["collection"]:
+        from src.audit import compile_review
+        compile_review(args.snapshot.parent, card)
     with args.output.open("x", encoding="utf8") as target:
         json.dump(card, target, ensure_ascii=False, indent=2)

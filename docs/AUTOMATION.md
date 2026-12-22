@@ -82,9 +82,9 @@ active writer 오류는 같은 Codex 대화를 다른 창, 터미널 또는 작�
 
 ## 정기판 자료와 편집
 
-`python -B daily_feeds.py YYYY-MM-DD 0730 --pages --snapshot PRIVATE/YYYY-MM-DD-0730/run.json`으로 해당 회차 자료를 JSON으로 확인합니다. 오후판은 `1300`을 사용합니다. 기존 보안 11곳과 정기 전용 31개 피드의 후보, 출처별 성공·신선도와 회차 경계를 확인할 수 있습니다. 정기판 AI는 이 자료와 추가 검색으로 원문을 확인하고 실제 악용·국내 영향·피해 규모·연구 가치의 근거를 설명합니다. `urgent_discord.py rank`는 점수와 미확인 항목을 출력하고 `timeline --scope event --event 사건키`는 장기 이력을 보여 줍니다. [편집 가이드](EDITORIAL-GUIDE.md)
+`python -B daily_feeds.py YYYY-MM-DD 0730 --pages --snapshot PRIVATE/YYYY-MM-DD-0730/run.json`으로 해당 회차 자료를 JSON으로 확인합니다. 오후판은 `1300`을 사용합니다. 기존 보안 11곳과 정기 전용 33개 피드의 후보, 출처별 성공·신선도와 회차 경계를 확인할 수 있습니다. 정기판 AI는 이 자료와 추가 검색으로 원문을 확인하고 실제 악용·국내 영향·피해 규모·연구 가치의 근거를 설명합니다. `urgent_discord.py rank`는 점수와 미확인 항목을 출력하고 `timeline --scope event --event 사건키`는 장기 이력을 보여 줍니다. [편집 가이드](EDITORIAL-GUIDE.md)
 
-정기판은 기존 보안 출처 11곳과 정기 전용 31개 피드를 확인한다. GeekNews와 GitHub Trending 일간을 포함하고, 필요한 회차에만 --weekly로 주간 목록도 조회한다. 보안 뉴스는 기존 선정 범위를 유지하고 중대 사건과 취약점은 카드에 다 담지 못해도 전문에 포함한다. 카드 최대 3행은 보안 우선이다. 주요 IT 동향은 AI·개발 도구·인프라·오픈소스의 실질 변화와 사용자 영향을 원 발표에서 확인한 경우에만 보안 본문 뒤에 1~2건 덧붙인다. 없으면 생략한다. 보안 관련 동향은 security로 분류한다. 최근 7일 고유 이슈 비율은 관찰에만 사용하며 편집 목표나 할당량으로 쓰지 않는다.
+정기판은 기존 보안 출처 11곳과 정기 전용 33개 피드를 확인한다. GeekNews와 GitHub Trending 일간을 포함하고, 필요한 회차에만 --weekly로 주간 목록도 조회한다. 보안 뉴스는 기존 선정 범위를 유지하고 중대 사건과 취약점은 카드에 다 담지 못해도 전문에 포함한다. 카드 최대 3행은 보안 우선이다. 주요 IT 동향은 AI·개발 도구·인프라·오픈소스의 실질 변화와 사용자 영향을 원 발표에서 확인한 경우에만 보안 본문 뒤에 적격 건을 모두 덧붙인다. 없으면 생략한다. 보안 관련 동향은 security로 분류한다. 최근 7일 고유 이슈 비율은 관찰에만 사용하며 편집 목표나 할당량으로 쓰지 않는다.
 
 정기 편집은 한 번 수집한 JSON을 150건씩 나눕니다. pages의 index를 모두 읽고 count 합계를 eligible_count와 대조한 뒤 임시 파일을 정리합니다. 기본 출력은 2 MiB 초과 시 누락을 표시합니다. Google 보안 공식 RSS와 카카오 기술 블로그를 수집하고 매체별 검색 결과와 제한을 기록합니다. [수집 범위](SOURCES.md)
 
@@ -114,7 +114,7 @@ Orca 예약은 원고를 작성하고 기존 지정 채널로 자동 발송합�
 1. 모든 pages의 index(JSONL)를 읽습니다. 각 줄은 0부터 시작하는 행 번호, 출처, 제목, URL, 대상 시각, 시간창 구분입니다. 같은 페이지의 file(JSON 배열)에서 해당 번호로 전체 후보를 확인합니다. 페이지별 count와 총 eligible_count를 대조하고 review_pages는 review_count와 별도 대조합니다. 부분 열람은 표시합니다. `timeline --brief`로 먼저 살피고 선택한 사건은 `timeline --scope event --event 사건키`로 전체 변경 근거를 확인합니다.
 2. ok는 파싱 성공입니다. coverage_unknown과 backfill_limited는 조사 범위가 불명확하다는 뜻입니다. false도 완전성을 보증하지 않습니다. review_from부터 oldest 사이를 우선 보완 검색합니다. late_overlap_verify와 daily_review는 원문·사건·사실 변경을 재검증합니다. 중복은 제외하고 구간 밖의 지연 발견은 별도로 표시합니다. 실패·부분 출처 키를 모두 전문 수집 상태에 남깁니다.
 3. 카드 제목과 전문 첫 줄에 YYYY-MM-DD와 HH:MM KST를 씁니다. 카드 설명 첫머리와 전문 셋째 줄에 같은 기간을 씁니다. 당일은 `07:30~13:00 KST`, 날짜를 넘으면 양쪽 모두 날짜를 붙입니다. 날짜 인용은 official_at의 KST 날짜와 일치시킵니다. Critical은 3건까지 모두 카드에 넣고 초과분은 편집자가 우선순위를 검토해 전문에 남깁니다. 보안 우선과 주요 IT 별도 0~2건을 유지합니다.
-4. `python -B -m src.checkpoints PRIVATE/YYYY-MM-DD-0730/draft.json PRIVATE/YYYY-MM-DD-0730/run.json PRIVATE/YYYY-MM-DD-0730/card.json`으로 수집 기록을 결합합니다. 생성된 PRIVATE/YYYY-MM-DD-0730/card.json으로 예약 예행 검사와 승인 절차를 진행합니다. `python -B urgent_discord.py brief YYYY-MM-DD 0730 PRIVATE/YYYY-MM-DD-0730/card.json PRIVATE/YYYY-MM-DD-0730/report.md --scheduled --dry-run`은 장부 사본에서 충돌을 검사합니다. 실전 예약은 동일 파일을 사용하며 실제 발송 직전에도 장부를 재검사합니다. collection은 Discord로 보내지 않습니다. 검토가 끝난 임시 페이지만 같은 환경에서 `python -B -m src.checkpoints --cleanup PRIVATE/YYYY-MM-DD-0730/run.json`으로 정리합니다. 원본 장부나 다른 실행의 파일은 지우지 않습니다.
+4. `python -B -m src.checkpoints --inventory PRIVATE/YYYY-MM-DD-0730/inventory.json PRIVATE/YYYY-MM-DD-0730/draft.json PRIVATE/YYYY-MM-DD-0730/run.json PRIVATE/YYYY-MM-DD-0730/card.json`으로 수집 기록을 결합합니다. 생성된 PRIVATE/YYYY-MM-DD-0730/card.json으로 예약 예행 검사와 승인 절차를 진행합니다. `python -B urgent_discord.py brief YYYY-MM-DD 0730 PRIVATE/YYYY-MM-DD-0730/card.json PRIVATE/YYYY-MM-DD-0730/report.md --scheduled --dry-run`은 장부 사본에서 충돌을 검사합니다. 실전 예약은 동일 파일을 사용하며 실제 발송 직전에도 장부를 재검사합니다. collection은 Discord로 보내지 않습니다. 검토가 끝난 임시 페이지만 같은 환경에서 `python -B -m src.checkpoints --cleanup PRIVATE/YYYY-MM-DD-0730/run.json`으로 정리합니다. 원본 장부나 다른 실행의 파일은 지우지 않습니다.
 
 ## 불확실한 전달
 
@@ -124,7 +124,7 @@ Orca 예약은 원고를 작성하고 기존 지정 채널로 자동 발송합�
 
 회차 파일은 예시의 PRIVATE/YYYY-MM-DD-0730 부분을 새 비공개 절대 경로로 바꾸고 경로를 인용한다. 오후는 폴더 이름과 슬롯 모두 1300으로 바꾼다. 충돌하면 이전 결과를 덮어쓰지 말고 이력부터 확인한다. 같은 수집의 카드 초안만 수정하는 경우 기존 run.json을 재사용하고 새 출력 이름을 쓴다. 수집과 발송을 자동 반복하지 않는다.
 
-예약 카드 설명과 전문 셋째 줄의 기간 첫머리는 같은 날이면 `07:30~13:00 KST`, 날짜가 다르면 `YYYY-MM-DD 13:00~YYYY-MM-DD 07:30 KST` 형식으로 실제 start·cutoff를 쓴다. 전문 마지막 ## 수집 상태에 모든 coverage_unknown 출처별로 한 줄씩 `- 범위 미확인 · 출처키 · 미확인 · 구체적 사유`를 쓴다. github-trending과 github-trending-weekly는 `- 날짜 없음 · 출처키 · 미확인 · 출시일 대조 결과`로 구분한다. 결과는 검색 확인, 미확인, 제한, 실패 중 실제 수행에 맞춰 쓴다. 확인하지 못한 범위를 실제 기사 누락으로 단정하지 않는다. review_pages는 완료 회차 최대 네 번까지만 표시한다. 보류 건수와 확인 결과를 검토한다.
+예약 카드 설명과 전문 셋째 줄의 기간 첫머리는 같은 날이면 `07:30~13:00 KST`, 날짜가 다르면 `YYYY-MM-DD 13:00~YYYY-MM-DD 07:30 KST` 형식으로 실제 start·cutoff를 쓴다. 전문 마지막 **📡 수집 현황**에 모든 coverage_unknown 출처별로 한 줄씩 `- 범위 미확인 · 출처키 · 미확인 · 구체적 사유`를 쓴다. github-trending과 github-trending-weekly는 `- 날짜 없음 · 출처키 · 미확인 · 출시일 대조 결과`로 구분한다. 결과는 검색 확인, 미확인, 제한, 실패 중 실제 수행에 맞춰 쓴다. 확인하지 못한 범위를 실제 기사 누락으로 단정하지 않는다. review_pages는 완료 회차 최대 네 번까지만 표시한다. 보류 건수와 확인 결과를 검토한다.
 
 ## Operations
 
@@ -132,7 +132,7 @@ Orca 예약은 원고를 작성하고 기존 지정 채널로 자동 발송합�
 
 Run `python -B daily_feeds.py YYYY-MM-DD 0730 --pages --snapshot PRIVATE/YYYY-MM-DD-0730/run.json` (or `1300`) for the briefing's feed candidates, collection window, and freshness across the security and IT feeds. The assistant supplements the feed with web research and verifies original sources. Cards record evidence for exploitation, Korean impact, damage, and research value, plus material changes to an event. Use `urgent_discord.py rank` to inspect scores and unknowns, or `timeline --scope event --event EVENT` for the full event record. [Editorial guide](EDITORIAL-GUIDE.md)
 
-Daily briefings use 42 feeds including GeekNews and daily GitHub Trending. Add `--weekly` for the weekly list. Keep the full security selection and prioritize security in the three card slots. Append one or two major IT changes only when the original announcement establishes a material change and user impact. Omit that section otherwise. Seven-day topic shares are observational. Urgent alerts remain security-only.
+Daily briefings use 44 feeds including GeekNews and daily GitHub Trending. Add `--weekly` for the weekly list. Keep the full security selection and prioritize security in the three card slots. Append all qualifying major IT changes only when the original announcement establishes a material change and user impact. Omit that section otherwise. Seven-day topic shares are observational. Urgent alerts remain security-only.
 
 Read every JSONL index listed in pages (up to 150 rows each), reconcile the counts against eligible_count and remove the temporary files after review. The default inline output flags truncation at 2 MiB. Daily sources include Google Security and Kakao Tech. Editors record individual search outcomes and access restrictions. [Source policy](SOURCES.md)
 
@@ -159,7 +159,7 @@ Before publishing, stage the changes and run `python -B package_release.py relea
 
 After cutoff, use a fresh private path for `python -B daily_feeds.py YYYY-MM-DD 0730 --pages --snapshot PRIVATE/YYYY-MM-DD-0730/run.json` (or 1300). Read every JSONL index and use its zero-based row number in the corresponding full JSON file. Check page totals, including review_pages separately. Use `timeline --brief` for triage and full event history for decisions. An ok feed can still have unknown coverage. Check late arrivals and failed sources against primary publications. Daily overlap is two hours with up to seven days of additional catch-up. Only two verified receipts advance collection checkpoints.
 
-Use `python -B -m src.checkpoints PRIVATE/YYYY-MM-DD-0730/draft.json PRIVATE/YYYY-MM-DD-0730/run.json PRIVATE/YYYY-MM-DD-0730/card.json` before scheduled validation. Both headers must match the KST date, slot and interval. Include failed and partial source keys in the footer. Test with `python -B urgent_discord.py brief YYYY-MM-DD 0730 PRIVATE/YYYY-MM-DD-0730/card.json PRIVATE/YYYY-MM-DD-0730/report.md --scheduled --dry-run`. After review, remove only this run's page files with `python -B -m src.checkpoints --cleanup PRIVATE/YYYY-MM-DD-0730/run.json`.
+Use `python -B -m src.checkpoints --inventory PRIVATE/YYYY-MM-DD-0730/inventory.json PRIVATE/YYYY-MM-DD-0730/draft.json PRIVATE/YYYY-MM-DD-0730/run.json PRIVATE/YYYY-MM-DD-0730/card.json` before scheduled validation. Both headers must match the KST date, slot and interval. Include failed and partial source keys in the footer. Test with `python -B urgent_discord.py brief YYYY-MM-DD 0730 PRIVATE/YYYY-MM-DD-0730/card.json PRIVATE/YYYY-MM-DD-0730/report.md --scheduled --dry-run`. After review, remove only this run's page files with `python -B -m src.checkpoints --cleanup PRIVATE/YYYY-MM-DD-0730/run.json`.
 
 Inspect `urgent_discord.py unresolved` and verify receipts with confirm. Only a human operator may close an unverified reservation with `abandon-unverified`, evidence, a reason, explicit acceptance of duplicate risk and interactive approval. Restrict terminal access separately. Never retry the original. A new material follow-up may proceed and a verified late receipt can still be linked. Preserve the four reusable chats, existing alert rules and manual review thresholds.
 
@@ -179,3 +179,30 @@ confirm은 지정된 메시지 ID로 조회한다. 웹훅·채널·메시지 ID�
 Oracle maps only the exact April 2016 advisory to its verified archive URL. For CERT-EU, the 30-second scan allows socket waits of up to 14 seconds initially and 8 seconds on one retry. Retry requires at least 3 seconds remaining and a timeout, connection reset, or HTTP 502/503/504 without Retry-After. Never retry redirects, access restrictions, size limits or invalid XML. Inspect `attempts` for open (through response headers), read (body) or complete (download only). The urgent precheck retains its 45-second limit.
 
 For either failed or partial daily feed, keep usable rows, perform the official-site query and log the outcome separately. Only completed card and attachment receipts count. Failed or partial checks do not advance these feeds’ last good cutoff. The next daily scan overlaps by two hours and caps additional lookback at seven days. Check older gaps separately because search dates follow the regular window and feed archives may be shorter. See [source details](SOURCES.md#부분-응답과-일시-장애).
+
+카드 입력에는 이모지를 넣지 않는다. 표시기가 기사 제목 앞에 🔴 Critical, 🟠 High, 🟡 Medium, 🔵 Info 중 원형 표시 하나를 붙이고 지역·유형·등급·상태는 다음 줄에 글자로 적는다. 가장 높은 등급의 색을 유지한다. 영향과 대응을 2~3개 짧은 문장으로 나누고 회사명·핵심 수치·CVE를 **굵게** 쓴다. 제목은 자동으로 굵게 표시된다. 입력에 빈 줄을 넣지 않는다. 표시기가 글머리 사이를 띄운다.
+
+전문은 예제처럼 큰 제목에 이모지를 쓰지 않는다. 일반 크기 굵은 한 줄로 **📌 핵심**을 열고 **📡 수집 현황**으로 마친다. 기사 사이에는 빈 줄과 ---를 둔다. 날짜 인용과 **개요** 뒤에 짧은 글머리로 본문 핵심어를 굵게 강조한다. 사고는 **🕒 경위**·**📊 피해**·**🛡️ 대응**과 2차 피해를 구분한다. **🐛 취약점**은 해당 버전·실제 악용·패치를, 연구는 **🔬 기술 분석**에 방법·분모·한계·실무 영향을, **📈 IT 동향**은 변화와 사용자 영향을 담는다. 필요한 항목만 선택하고 기사마다 **🔗 참고자료** 아래 설명형 원문 링크를 둔다. 비교표는 양끝 |를 포함해 2~3열, 한 줄 64자 이내로 제한한다.
+
+정기판 카드 최대 3건은 전문의 분량 기준이 아니다. 실제 악용·피해와 국내 영향을 우선하고 악용 미확인이라도 광범위한 공식 패치와 연구는 별도 평가한다. 점수는 정렬 보조다. 적용 버전·필수 구성·악용 근거·조치와 연구 한계를 구분한다. 기사 수를 강제하지 않는다. 필요하면 지역·유형 H3 아래 **주요 단신 · 패치**를 두고 기존 H4 번호, 날짜 인용, 개요, 유형별 근거와 참고자료를 유지해 짧게 쓴다. 단신도 events에 넣고 fields는 핵심만 쓴다. 예고·발행·국내 재인용은 한 사건으로 묶고 기발송이면 새 버전이나 조치 변경 등 확인된 차이만 후속으로 쓴다. 월금 재요약은 기존 digest 규칙을 따른다.
+
+정기 수집 직후 run.json의 collection.patch_reviews를 읽는다. PHP·Node.js 공식 보안 공지, KISA·ASEC의 보안 업데이트·패치 제목, Project Zero·Xint·티오리 후보와 최근 7일 속보에서 기각한 High·Critical이 대상이다. 속보 기각은 정기판 제외를 뜻하지 않는다. 새 런타임 출처는 처음 최대 7일을 대조하고 과거 공지를 오늘 신규로 표기하지 않는다. 검색 작업과 별도로 초안 최상위 patch_decisions에 같은 키를 모두 넣고 기존 review 8개 필드로 실제 확인을 기록한다. reason은 구체적으로 10자 이상 쓴다. 채택은 사건 summary 또는 changes의 원문 URL과 연결한다. 제외는 원문 확인과 등급이 필요하고 사유를 중복 · / 무관 · 중 하나로 시작해 이전 발송이나 적용 조건을 적는다. 악용 미확인만으로 제외하지 않는다. 원문 미확인은 보류하고 첫 회차부터 7일 미만 재검토한다. 대상이 없으면 빈 객체를 쓴다. 다른 중요 후보도 searches에 개별 판단 근거를 남긴다. 정기판 내부 기록은 카드에 노출하지 않는다.
+
+정기판 전 분야 탐색과 수록 대조
+
+원고 전에 run.json의 discovery_tasks 8개(P1~P4 × 국내·해외)를 모두 실행한다. 고정 피드에 한정하지 않고 기관·공급사 공지와 언론·연구·업계 원문을 별도 검색한다. P1은 실제 악용과 긴급 피해(예: 한국인터넷진흥원, 캐나다 사이버보안센터, 공급사 통지), P2는 주요 SW·보안 패치(공급사 보안 게시판, AWS Security Bulletins 등), P3는 주요 침해·기술 연구(감독기관 공시, 연구소 및 원보도), P4는 정책·업계·주요 IT(정부 보도자료, 제품 변경 기록 등)다. 한 검색어에 전 분야를 묶지 말고 분야 안에서도 패치·연구·정책·출시를 나눠 확인한다. 공개일·적용 조건·영향·현장 대응을 원문으로 확인한다. 현재 창에 더해 지난 7일 미발송도 장부와 원문으로 재검토한다. 지난 회차라는 이유만으로 빼지 않는다. 뒤늦게 발견한 소식은 원래 날짜와 보충임을 밝히고 신규 발생으로 쓰지 않는다.
+
+P1부터 핵심과 상세 분량을 우선 배정한다. P번호는 사건 심각도와 별개다. 실제 악용 유무, 카드 최대 3건, IT 건수는 기사 탈락 기준이 아니다. 검증된 주요 신규·실질 후속은 모두 상세 또는 단신으로 싣고 분량은 줄여도 근거는 남긴다. 유형별 필수 근거, H4 연속 번호·날짜 인용·원문 링크를 지킨다. 한 발표의 동일 조치는 묶고, 개별 피해와 다른 조치는 분리한다. 기존 digest는 적격·수록에서 제외한다. 제외 사유는 중복·미확인·무관만 허용한다. 중복의 prior에는 실제 이전 회차 또는 같은 호의 대표 사건키를 쓴다.
+
+편집 전에 회차 폴더의 inventory.json을 먼저 작성한다. examples/card.json의 edition_plan 값처럼 P1~P4 각각 국내·해외에 state(확인/실패/미수집/제한), 실제 at(시간대 포함), query, note(확인한 원문과 결과 또는 사유)를 적는다. 미수집은 at과 query가 null이다. eligible은 event, title(H4 번호 뒤 제목 그대로), url(해당 사건 review.url과 그 기사의 참고자료에 있는 동일 원문)을 가진 배열이다. excluded는 candidate, why, reason을 가진 배열이다. 초안에 edition_plan을 중복 기입하지 않는다. 검색 채택은 사건 근거에 반드시 연결한다.
+
+전문 수집 현황에는 예제처럼 등급별 한 줄씩 적는다. 예를 들어 - P2 · 적격 1 · 수록 1 · 국내 확인 · 해외 확인 형식이다. 0건이면 양쪽 확인 시에만 끝에 · 적격 없음, 그 외에는 · 판단 제한을 붙인다. raw 후보 수·검토 수와 구분한다. 결합 후 python -B -m src.checkpoints --compare PRIVATE/YYYY-MM-DD-0730/report.md PRIVATE/YYYY-MM-DD-0730/card.json 으로 실제 수록을 대조한다. 누락 시 원래 목록을 줄이지 말고 기사를 보완해 새 경로로 다시 결합하고 예약 dry-run을 확인한다. 스크립트는 검색 지시와 기록 검증을 맡으며 웹 검색 자체는 편집자가 수행한다.
+
+Complete the eight discovery tasks before writing. Store the edition_plan value from the example as a separate inventory.json with actual results. After assembly, run python -B -m src.checkpoints --compare report.md card.json in the project with the appropriate paths. Repair missing stories before the scheduled dry run.
+
+## 정기판 필수 대조
+새 회차는 docs/AUDIT.md와 examples/audit.json을 먼저 읽는다. --pages --snapshot 직후 제목을 읽기 전에 독립 표본을 freeze한다. 별도 평가자가 없으면 미측정을 명시한다. python -B -X utf8 -m src.audit titles R 1부터 끝까지 모든 제목을 잘라내지 않고 화면에 출력한다. 검색 결과마다 즉시 search 명령으로 관련·0건·부적격·실패·제한을 분리하고 원문은 source로 잘림 없이 끝까지 표시한다. 적격 목록 전에 decisions.json에서 속보 Info 포함 모든 행에 정기 판단을 남긴다. 결합이 출력한 후보 판단·미열람 줄을 수집 현황에 추가한다. 기존 예약 회차의 카드·첨부 확정 뒤 sample과 evaluate를 수행하고 일반 3회·금요일 오후·월요일 오전의 결과를 five로 대조한다. 예약을 추가하지 않는다.
+취약점은 docs/AUDIT.md의 원문 표시·mitigation 계약을 지킨다. 권고 전문을 python -B -X utf8 -m src.audit source R --file R/source.txt 로 보내 끝까지 표시하고 조건·완화 범위·공식 링크를 사건마다 남긴다. 동일 제품·수정 계열의 표만 공유한다. 보안뉴스 번호 유실이나 상충은 미확정으로 두고 추정하지 않는다.
+
+PowerShell 5.1 기본 파이프를 쓰지 않는다. UTF-8 파일을 source R --file R/source.txt 및 search R 검색키 결과 --file R/result.txt 로 읽는다. 깨짐·HTTP 오류는 미확인 사유로 남긴다. 원문에 없음도 reason을 적는다.
+정기판은 기존 독립 검토 대화에서 편집 전 표본 판정을 받는다. 판정이 없으면 미평가로 보존하고 마감까지 기다리지 않는다. 별도 승인 수동 종합판은 docs/AUDIT.md의 manual-preview 경로만 사용하며 정기 5회에 산입하지 않는다.

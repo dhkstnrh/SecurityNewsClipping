@@ -5,7 +5,51 @@ from collections import Counter
 from src.editorial import LINK, assessment, direct_link, original_link
 
 
+ICONS = re.compile(r"[\U0001F000-\U0001FAFF\u2600-\u27bf]")
+LABELS = ("📌 핵심", "🕒 경위", "📊 피해", "🔬 기술 분석", "🐛 취약점",
+          "🛡️ 대응", "🔗 참고자료", "📈 IT 동향", "📡 수집 현황")
+
+
+def canonical(text):
+    """Normalize structural labels for checks only. Never rewrite receipt bytes."""
+    return (text.replace("**📌 핵심**", "## 핵심")
+            .replace("**📡 수집 현황**", "## 수집 상태")
+            .replace("**🔗 참고자료**", "**원문**"))
+
+
+def readable_card(card):
+    if ICONS.search(card["title"] + card["description"]):
+        raise ValueError("leave priority icons to the renderer")
+    for field in card["fields"]:
+        if not re.search(r"\*\*[^*\n]+\*\*", LINK.sub("", field["value"])):
+            raise ValueError("emphasize a key fact in each highlight")
+
+
+def readable(text):
+    text = text.replace("\r\n", "\n")
+    lines = text.splitlines()
+    if lines.count("**📌 핵심**") != 1 or lines.count("**📡 수집 현황**") != 1:
+        raise ValueError("missing or repeated mobile labels")
+    for line in lines:
+        if ICONS.search(line) and line not in {f"**{label}**" for label in LABELS}:
+            raise ValueError("icons belong only in short bold labels")
+        if re.match(r"^\s*:?[-]{3,}:?\s*\|", line):
+            raise ValueError("use outer table bars")
+        if line.startswith("|") and (not line.endswith("|") or line.count("|") not in (3, 4)
+                                     or len(line) > 64):
+            raise ValueError("use a narrow comparison table")
+    for number, issue in enumerate(re.split(r"(?m)^#### \d+\. ", text)[1:], 1):
+        if number < text.count("\n#### ") and "\n---\n" not in issue:
+            raise ValueError("separate stories")
+        body = re.split(r"(?m)^## |^---$|^\*\*📡", issue)[0]
+        if ("**🔗 참고자료**" not in body or not re.search(r"(?m)^- .+", body)
+                or not re.search(r"(?m)^[^\n]+\*\*[^*\n]+\*\*", body.split("**🔗")[0])):
+            raise ValueError("use bullets, keyword emphasis and references")
+
+
+
 def validate_search_log(text):
+    text = canonical(text)
     footer = text.replace("\r\n", "\n").rpartition("\n## 수집 상태\n")[2]
     from src.review import SITES
     for outlet in SITES:
@@ -64,7 +108,7 @@ def events(card):
 
 
 def plain(text):
-    """Accept historical emoji labels while keeping the new display text-only."""
+    """Accept historical emoji labels while keeping severity metadata readable."""
     for label in (*REGIONS.values(), *TYPES.values(), *STATUS.values(), *(v[0] for v in LEVELS)):
         text = text.replace(label, label.split(" ", 1)[1])
     for token in ("📌", "🔍", "⏱️", "📊", "🛠️", "⚠️", "🔬", "💡", "🔗"):
@@ -72,7 +116,7 @@ def plain(text):
     return text
 
 
-def render(card, *, legacy=False):
+def render(card, *, legacy=False, previous=False):
     items = {item["event"].lower(): item for item in events(card)}
     fields = []
     security_count = sum(item.get("topic") != "it" for item in items.values())
@@ -106,6 +150,11 @@ def render(card, *, legacy=False):
         if not legacy:
             title = f"{index}. {name}"
             label = f"{item['region']} · {item['category']} · {plain(label)}"
+        if not legacy and not previous:
+            if ICONS.search(name + field["value"]):
+                raise ValueError("leave priority icons to the renderer")
+            title = LEVELS[priority(item)][0].split()[0] + " " + name
+            field = {**field, "value": "\n\n".join(lines)}
         fields.append({**field, "name": title + "\n" + label})
         grades.append(priority(item))
     if items and not fields:
@@ -126,13 +175,11 @@ def validate_mobile_report(card, text):
     counts = Counter(item["region"] for item in items)
     security = [item for item in items if item.get("topic") != "it"]
     it = [item for item in items if item.get("topic") == "it"]
-    if len(it) > 2:
-        raise ValueError("at most two supplementary IT issues")
     if items != security + it:
         raise ValueError("place security coverage before IT")
     security_counts = Counter(item["region"] for item in security)
     groups = Counter((item.get("topic", "security"), item["region"], item["category"]) for item in items)
-    text = plain(text.replace("\r\n", "\n"))
+    text = plain(canonical(text).replace("\r\n", "\n"))
     header, marker, rest = text.partition("\n## 핵심\n")
     body, footer, details = rest.rpartition("\n## 수집 상태\n")
     if (not header.startswith("# ") or "KST" not in header or not marker or not footer

@@ -1,0 +1,62 @@
+{
+  "sample": {
+    "editor": "desk",
+    "judge": "review",
+    "cases": [
+      {
+        "event": "example-organization-incident",
+        "url": "https://example.org/security/incident-update",
+        "at": "2026-12-11T11:00:00+09:00",
+        "state": "신규",
+        "reason": "공식 통지 확인"
+      }
+    ]
+  },
+  "decisions": {
+    "1": [
+      "채택",
+      "공식 유출 통지 원문 확인",
+      "example-organization-incident"
+    ]
+  },
+  "mitigation": {
+    "state": "있음",
+    "opened": true,
+    "condition": "구성 A",
+    "text": "공급사 임시 조치 적용"
+  },
+  "judgement": {
+    "judge": "review",
+    "reasons": {
+      "example-organization-incident": "원문 수록"
+    },
+    "spot": {},
+    "facts": {
+      "example-organization-incident": {
+        "url": "https://example.org/security/incident-update",
+        "state": "확인",
+        "note": "대상 수 대조"
+      }
+    }
+  },
+  "unassessed": {
+    "editor": "desk",
+    "judge": "",
+    "cases": [],
+    "limit": "독립 판정 미도착"
+  },
+  "correction": {
+    "mode": "correction",
+    "status": "update",
+    "revision": "advisory-correction-1",
+    "changes": [
+      {
+        "kind": "patch",
+        "field": "mitigation",
+        "before": null,
+        "after": "공식 임시 조치 적용",
+        "source": "[공식 권고](https://example.org/security/advisory)"
+      }
+    ]
+  }
+}

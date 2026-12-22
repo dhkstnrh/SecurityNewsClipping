@@ -10,6 +10,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = (
+    "src/audit.py", "tests/test_audit.py", "docs/AUDIT.md", "examples/audit.json",
     "src/review.py", "tests/test_review.py",
     "src/checkpoints.py", "tests/test_candidate.py",
     "tests/test_daily_pages.py", "src/trends.py", "tests/test_trends.py",

@@ -20,6 +20,30 @@ class MobileTests(unittest.TestCase):
         self.item = self.card["events"][0]
         self.field = self.card["fields"][0]
 
+    def test_readability_and_receipt_versions(self):
+        old = discord.briefing_payload(self.card, self.report, previous=True)["embeds"][0]
+        self.assertTrue(old["fields"][0]["name"].startswith("1. "))
+        current = self.embed()["fields"][0]
+        self.assertTrue(current["name"].startswith("🟡 "))
+        self.assertIn("**320명**", current["value"])
+        self.assertIn("\n\n• ", current["value"])
+        self.assertNotIn("\n\n", old["fields"][0]["value"])
+        discord.readable_card(self.card)
+        self.field["value"] = self.field["value"].replace("**", "")
+        with self.assertRaises(ValueError):
+            discord.readable_card(self.card)
+        self.field["name"] = "🔴 제목"
+        with self.assertRaises(ValueError):
+            self.embed()
+
+    def test_mobile_structure(self):
+        text = self.report.decode().replace("\r\n", "\n")
+        discord.readable(text)
+        discord.readable(text + "\n| A | B |\n| --- | --- |")
+        for bad in ("## 📊 피해", "| A | B | C | D |", "**📌 핵심**", "**🔗🔗 참고자료**"):
+            with self.assertRaises(ValueError):
+                discord.readable(text + "\n" + bad)
+
     def embed(self):
         return discord.briefing_payload(self.card, self.report, strict=True)["embeds"][0]
 
@@ -86,11 +110,16 @@ class MobileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "security highlights"):
             self.embed()
 
-    def test_more_than_two_it_additions_are_rejected(self):
+    def test_three_verified_it_stories_are_not_capped(self):
         from src.mobile import validate_mobile_report
-        self.card["events"] = [dict(self.item, topic="it", event=f"it-{index}") for index in range(3)]
-        with self.assertRaisesRegex(ValueError, "at most two"):
-            validate_mobile_report(self.card, self.report.decode())
+        self.card["events"] = [dict(self.item, topic="it", category="동향", event=f"it-{i}") for i in range(3)]
+        text = self.report.decode().replace("\r\n", "\n")
+        head, rest = text.split("## 국내 (1건)")
+        issue, tail = rest.split("#### 1.")[1].split("## 지난 7일 종합")
+        report = head.replace("국내 1건", "국내 3건") + "## 주요 IT 동향 (3건)\n\n### 국내 · 동향 (3건)\n\n"
+        report += "\n---\n\n".join(f"#### {i}." + issue.replace("개요", "개요와 사용자 영향")
+                                    for i in range(1, 4)) + "## 지난 7일 종합" + tail
+        validate_mobile_report(self.card, report)
 
     def test_invalid_long_card_and_links(self):
         for value in ["• 한 문장입니다.\n• [예시 확인](https://example.org/a)",
@@ -105,7 +134,7 @@ class MobileTests(unittest.TestCase):
         discord.validated_brief(friday, "1300", self.card, self.report)
         text = self.report.decode().replace("\r\n", "\n")
         discord.validated_brief(friday, "1300", self.card, text.replace("\n", "\r\n").encode())
-        for key in ["신선도", "지난 7일 종합", "국내 (1건)", "피해", "Medium", "원문"]:
+        for key in ["신선도", "지난 7일 종합", "국내 (1건)", "피해", "Medium", "참고자료"]:
             with self.assertRaises(ValueError, msg=key):
                 discord.validated_brief(friday, "1300", self.card, text.replace(key, "").encode())
 

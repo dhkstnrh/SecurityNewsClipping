@@ -110,6 +110,8 @@ class MainTest(unittest.TestCase):
             root = Path(directory)
             env = root / ".env"
             env.write_text(f"DISCORD_WEBHOOK_URL={target}\nDISCORD_CHANNEL_ID={channel}\n", encoding="utf-8")
+            from tests.test_audit import scheduled_fixture
+            card, report = scheduled_fixture(root, card, report)
             daily_state = root / "daily.sqlite3"
             alert_state = root / "alert.sqlite3"
             candidate = "a" * 64
@@ -141,6 +143,11 @@ class MainTest(unittest.TestCase):
                     daily_state, "daily:2026-12-11:1300")}
                 self.assertEqual(statuses, {"card": "sent", "report": "sent"})
 
+                from src import audit
+                audit.save(root / "judge.json", audit.read(example / "audit.json")["judgement"])
+                with patch("sys.argv", ["audit", "evaluate", str(root), str(root / "judge.json"), str(daily_state)]):
+                    audit.main()
+                self.assertEqual(audit.read(root / "evaluation.json")["included"], [1, 1])
                 alert = ["--state", str(alert_state), "post", event["event"], event["revision"], str(card),
                          "--claim", claim, "--candidate", candidate]
                 self.assertEqual(discord.run([*alert[:-1], "b" * 64]), 2)

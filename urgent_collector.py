@@ -45,6 +45,8 @@ FEEDS = {
 }
 # Fixed editorial discovery endpoints. These never enter the urgent queue.
 DAILY_FEEDS = {
+    "php": ("security", "https://www.php.net/feed.atom"),
+    "nodejs": ("security", "https://nodejs.org/en/feed/blog.xml"),
     "xint": ("security", "https://xint.io/blog/rss"),
     "theori": ("security", "https://theori.io/blog/rss"),
     "project-zero": ("security", "https://projectzero.google/feed.xml"),
@@ -180,15 +182,25 @@ def make_item(source, source_id, kind, url, title, details, published, updated, 
         "kisa": ("bbsId", "menuNo", "nttId"),
         "pipc": ("bbsId", "mCode", "nttId"),
         "cisa-kev": ("search",),
-        "boannews": ("idx", "idxno") if daily else ("idx",), "dailysecu": ("idxno",),
+        "boannews": ("idx", "idxno"), "dailysecu": ("idxno",),
         "cisco": ("advisoryId",), "fortinet": ("id",),
     }.get(source, ())
     query = parse_qs(parsed.query)
+    if source == "boannews" and parsed.path.lower().endswith("/articleview.html"):
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        numbers = query.get("idx", []) + query.get("idxno", [])
+        if len(numbers) != 1 or not re.fullmatch("[0-9]{1,20}", numbers[0]):
+            return None
+        source_id = url
     kept = [(key, values[0]) for key in allowed_query if len(values := query.get(key, [])) == 1
             and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", values[0])]
     if source == "kisa-reports" and (dict(kept).get("bbsId") != "B0000127" or not dict(kept).get("nttId")):
         return None
     fragment = parsed.fragment if source == "gcp" and re.fullmatch(r"[A-Za-z]+_\d{1,2}_\d{4}", parsed.fragment) else ""
+    if source == "php" and re.fullmatch(r"/archive/\d{4}\.php", parsed.path):
+        if not re.fullmatch(r"(?:id)?\d{4}-\d\d-\d\d-\d+", parsed.fragment):
+            return None
+        fragment = parsed.fragment
     if source == "jpcert" and parsed.path.startswith("/wr/") and re.fullmatch(r"\d{1,4}", parsed.fragment):
         fragment = parsed.fragment
     url = parsed._replace(scheme="https", netloc=parsed.hostname, query=urlencode(kept), fragment=fragment).geturl()
@@ -237,7 +249,7 @@ def make_item(source, source_id, kind, url, title, details, published, updated, 
         "source_id": source_id,
         "category": kind,
         "url": url,
-        "title": title[:350],
+        "title": title if daily else title[:350],
         "cves": cves[:20],
         "published": published.isoformat() if published else None,
         "updated": updated.isoformat() if updated else None,
@@ -497,6 +509,16 @@ def parse_feed(source, kind, body, now, stats=None, deadline=None, *, daily=Fals
                 continue
             fields.setdefault(key, "".join(node.itertext()).strip() or node.get("href", ""))
         url = fields.get("link", "")
+        if source == "php":
+            if not any(n.get("term") == "security" for n in row.findall("{*}category")) and not re.search(
+                    r"security", fields.get("title", "") + fields.get("content", ""), re.I):
+                continue
+            url = fields.get("id", url)
+            if re.fullmatch(r"http://(?:www\.)?php\.net/archive/\d{4}\.php#id\d{4}-\d\d-\d\d-\d+", url):
+                url = "https://www.php.net/" + url.split(".net/", 1)[1]
+        if source == "nodejs" and "/blog/vulnerability/" not in url and not re.search(
+                r"security|vulnerabilit", fields.get("title", ""), re.I):
+            continue
         fallback = KST if kind == "news" or source == "kisa-reports" else UTC if source == "cisco" else None
         pubdate = fields.get("pubDate") or fields.get("published") or fields.get("date")
         if source == "cert-eu" and pubdate:
@@ -514,9 +536,19 @@ def parse_feed(source, kind, body, now, stats=None, deadline=None, *, daily=Fals
                 stats["archive_rewrites"] = stats.get("archive_rewrites", 0) + 1
         record_entry(stats, fields.get("title"), published, updated)
         try:
-            yield make_item(source, fields.get("guid") or fields.get("id") or url, kind, url,
+            article = make_item(source, fields.get("guid") or fields.get("id") or url, kind, url,
                             fields.get("title"), fields.get("description") or fields.get("summary"),
                             published, updated, now, daily=daily)
+            if source == "boannews" and stats is not None:
+                parsed = urlsplit(url)
+                q = parse_qs(parsed.query, keep_blank_values=True)
+                ids = q.get("idx", []) + q.get("idxno", [])
+                if parsed.path.lower().endswith("/articleview.html") and (
+                        len(ids) != 1 or not re.fullmatch("[0-9]{1,20}", ids[0])):
+                    if not daily:
+                        stats["partial"] = stats.get("partial", 0) + 1
+                    stats["unresolved_url"] = stats.get("unresolved_url", 0) + 1
+            yield article
         except ValueError:
             continue
 
@@ -701,6 +733,14 @@ def collect(db, batches, now, telemetry=None):
                           if item["category"] == "official" else latest >= floor)
                 if item["source"] == "kisa" and KISA_ADVISORY.search(item["title"]):
                     recent = datetime.fromisoformat(latest) > now - timedelta(days=7)
+                legacy = False
+                if item["source"] == "boannews" and item["url"].split("?")[0].lower().endswith("/articleview.html"):
+                    base = item["url"].split("?")[0]
+                    if base == item["url"]:
+                        continue
+                    legacy = any(old["title"] == item["title"] and old["published"] == item["published"]
+                                 for raw, in db.execute("SELECT content FROM candidates WHERE identity=?",
+                                                       ("boannews\n" + base,)) for old in [json.loads(raw)])
                 if not recent:
                     if not db.execute(
                         "SELECT 1 FROM candidates WHERE identity = ?", (item["identity"],)
@@ -714,8 +754,9 @@ def collect(db, batches, now, telemetry=None):
                         continue
                 received += 1
                 inserted = db.execute(
-                    "INSERT OR IGNORE INTO candidates (id, identity, observed, content) VALUES (?, ?, ?, ?)",
-                    (item["id"], item["identity"], item["observed"], json.dumps(item, ensure_ascii=False)),
+                    "INSERT OR IGNORE INTO candidates (id, identity, observed, content, disposition) VALUES (?, ?, ?, ?, ?)",
+                    (item["id"], item["identity"], item["observed"], json.dumps(item, ensure_ascii=False),
+                     "daily_review" if legacy else None),
                 ).rowcount
                 duplicates += 1 - inserted
         if telemetry is not None:

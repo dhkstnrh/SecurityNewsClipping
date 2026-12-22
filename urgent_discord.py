@@ -23,9 +23,9 @@ from src.editorial import (
     weekly_required,
 )
 from src.quality import save_week
-from src import checkpoints, review
+from src import audit, checkpoints, review
 from src.editorial import verify_status
-from src.mobile import badge, render, validate_mobile_report, validate_search_log
+from src.mobile import canonical, readable, readable_card, badge, render, validate_mobile_report, validate_search_log
 
 
 MAX_CARD_BYTES = 256 * 1024
@@ -286,7 +286,7 @@ def briefing_today():
     return datetime.now(KST).date()
 
 
-def briefing_payload(card, report, *, strict=False, legacy=False):
+def briefing_payload(card, report, *, strict=False, legacy=False, previous=False):
     if not isinstance(card.get("fields", []), list):
         raise ValueError("invalid briefing fields")
     card = {**card, "title": card["title"].strip(), "description": card["description"].strip(),
@@ -296,7 +296,7 @@ def briefing_payload(card, report, *, strict=False, legacy=False):
         raise ValueError("unknown layout")
     color = None
     if card.get("layout") == "mobile":
-        card, color = render(card, legacy=legacy)
+        card, color = render(card, legacy=legacy, previous=previous)
     fields = card.get("fields", [])
     if not isinstance(fields, list) or len(fields) > 3:
         raise ValueError("invalid briefing fields")
@@ -311,7 +311,7 @@ def briefing_payload(card, report, *, strict=False, legacy=False):
         if strict:
             lines = field["value"].splitlines()
             if (len(field["name"]) > 85 or len(field["value"]) > 720
-                    or not 1 <= len(lines) <= 7 or any(not line.startswith("\u2022 ") for line in lines)
+                    or not 1 <= len(lines) <= 7 or any(not line.startswith("\u2022 ") for line in lines if line or card.get("layout") != "mobile")
                     or not direct_link(lines[-1])):
                 raise ValueError("invalid mobile card field")
     embed = body["embeds"][0]
@@ -335,7 +335,7 @@ def briefing_payload(card, report, *, strict=False, legacy=False):
 
 
 def validated_brief(day, slot, card, report, *, strict=True, historical=False):
-    body = briefing_payload(card, report, strict=strict)
+    body = briefing_payload(card, report, strict=strict, previous=historical)
     entries = manifest(card, official=strict)
     if any(entry[2] == "digest" for entry in entries) and not (
         weekly_required(day, slot) or (day.weekday() == 0 and slot == "0730")
@@ -348,15 +348,57 @@ def validated_brief(day, slot, card, report, *, strict=True, historical=False):
             raise ValueError("card fields must name unique non-digest events")
         report_text = report.decode("utf-8-sig")
         if not historical:
-            validate_report_layout(report_text, has_updates=bool(updates))
+            validate_report_layout(canonical(report_text), has_updates=bool(updates))
             if card.get("layout") == "mobile":
+                if "**📌" in report_text or "**📡" in report_text:
+                    readable(report_text)
                 validate_mobile_report(card, report_text)
         if weekly_required(day, slot):
-            validate_weekly(report_text)
+            validate_weekly(canonical(report_text))
     return body, entries
 
 
-def send_brief(db, day, slot, card=None, report=None, *, strict=False):
+def manual_preview(root):
+    """Validate a separate daily roundup against a private online backup. Never sends."""
+    state = root / "manual.sqlite3"
+    audit.check(state.is_file() and not state.is_symlink() and
+                (not STATE.exists() or not state.samefile(STATE)), "isolated ledger required")
+    raw = bounded_file(root / "card.json", MAX_CARD_BYTES)
+    card = json.loads(raw.decode("utf-8-sig"))
+    report = bounded_file(root / "report.md", MAX_REPORT_BYTES)
+    text = report.decode("utf-8-sig")
+    run = audit.read(root / "run.json")
+    data = card["collection"]
+    cutoff = datetime.fromisoformat(data["cutoff"])
+    day = cutoff.date()
+    now = datetime.now(KST)
+    audit.check(data.get("manual") is True and run.get("window_basis") == "manual"
+                and cutoff.utcoffset() == timedelta(hours=9) and cutoff <= now and day == now.date()
+                and data["start"] == cutoff.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+                and all(run["collection"].get(k) == data.get(k) for k in run["collection"]), "manual window")
+    audit.check("종합판" in card["title"] and "종합판" in text.splitlines()[0], "roundup title")
+    audit.check(not read_deliveries(state, brief_event(day, "manual")), "manual already reserved")
+    readable_card(card)
+    readable(text)
+    audit.verify(root, card, text)
+    review.scheduled(card, now, True, text)
+    checkpoints.validate(card, text, run, now)
+    validate_search_log(text)
+    _, entries = validated_brief(day, "manual", card, report)
+    preview_status(state, entries)
+    return day, card, report, (hashlib.sha256(raw).hexdigest(), hashlib.sha256(report).hexdigest())
+
+
+def send_brief(db, day, slot, card=None, report=None, *, strict=False, manual_root=None, approved_hashes=None):
+    if slot == "manual" or (card and card.get("collection", {}).get("manual")):
+        audit.check(slot == "manual" and manual_root is not None and strict, "manual verification required")
+        checked_day, checked_card, checked_report, hashes = manual_preview(manual_root)
+        db_path = Path(db.execute("PRAGMA database_list").fetchone()[2])
+        audit.check(db_path.samefile(manual_root / "manual.sqlite3") and day == checked_day
+                    and hashes == approved_hashes and card == checked_card and report == checked_report,
+                    "manual approval mismatch")
+        with (manual_root / "one-attempt.lock").open("x", encoding="ascii") as lock:
+            lock.write(" ".join(hashes))
     event = brief_event(day, slot)
     db.execute(BRIEF_SCHEMA)
     if card is not None:
@@ -519,7 +561,7 @@ def recover_brief(db, day, slot, card, report, ids):
     if len(set(ids)) != 2 or not all(re.fullmatch(r"[0-9]{16,22}", value) for value in ids):
         raise ValueError("two distinct Discord receipt IDs are required")
     event = brief_event(day, slot)
-    body, _ = validated_brief(day, slot, card, report, historical=True)
+    previous_body, _ = validated_brief(day, slot, card, report, historical=True)
     url = webhook()
     metadata = discord(url)
     hook = str(metadata.get("id") or "")
@@ -539,6 +581,11 @@ def recover_brief(db, day, slot, card, report, ids):
         raise ValueError("receipt does not match briefing slot")
     if re.fullmatch(r"발송 참조 [0-9a-f]{32}", card_receipt.get("content", "")):
         body = briefing_payload(card, report, strict=True, legacy=True)
+    elif card_receipt.get("embeds") and any(
+            field.get("name", "").startswith("1. ") for field in card_receipt["embeds"][0].get("fields", [])):
+        body = previous_body
+    else:
+        body = briefing_payload(card, report, strict=True)
     verify_receipt(card_receipt, {"content": card_receipt.get("content"), "embeds": body["embeds"]})
     filename = f"security-brief-{day.isoformat()}-{slot}.md"
     verify_receipt(report_receipt, {"content": report_receipt.get("content"),
@@ -649,6 +696,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--state", type=Path, default=STATE)
     actions = parser.add_subparsers(dest="action", required=True)
+    preview = actions.add_parser("manual-preview", help="Validate roundup files without sending")
+    preview.add_argument("root", type=Path)
     actions.add_parser("unresolved")
     close = actions.add_parser("abandon-unverified")
     close.add_argument("event")
@@ -706,6 +755,10 @@ def main(argv=None):
     for command in (post, brief, recovery):
         command.add_argument("--approved-sha256", help="Digest of the exact inputs independently reviewed by the publisher")
     args = parser.parse_args(argv)
+    if args.action == "manual-preview":
+        day, _, _, hashes = manual_preview(args.root)
+        print(brief_event(day, "manual"), *hashes)
+        return 0
     if args.action in {"rank", "post", "brief", "brief-recover"}:
         card_data = bounded_file(args.card, MAX_CARD_BYTES)
         card = json.loads(card_data.decode("utf-8-sig"))
@@ -804,7 +857,12 @@ def main(argv=None):
         if (args.claim or args.candidate) and card.get("layout") != "mobile":
             raise ValueError("scheduled mobile required")
         if args.claim or args.candidate:
+            readable_card(card)
             review.scheduled(card, datetime.now(KST), False)
+            from src.audit import mitigation
+            for item in card["events"]:
+                if "identity" in item:
+                    mitigation(item, card["fields"][0]["value"], {})
         entries = manifest(card, official=True)
         if (len(entries) != 1 or entries[0][:2] != (args.event.lower(), args.revision.lower())
                 or entries[0][2] == "digest" or entries[0][6].get("topic") == "it"
@@ -829,10 +887,16 @@ def main(argv=None):
         if datetime.now(KST) < cutoff:
             raise ValueError("scheduled period not open")
     if args.action == "brief" and (args.scheduled or "collection" in card):
+        audit.check(not card["collection"].get("manual"), "use manual-preview")
+        readable_card(card)
+        readable(report.decode("utf-8-sig"))
         review.scheduled(card, datetime.now(KST), True, report.decode("utf-8-sig"))
         checkpoints.validate(card, report.decode("utf-8-sig"), briefing_window(args.state, args.date, args.slot),
                              datetime.now(KST))
         validate_search_log(report.decode("utf-8-sig"))
+        if args.scheduled or "audit" in card["collection"]:
+            from src.audit import verify
+            verify(args.card.parent, card, report.decode("utf-8-sig"))
     if args.action == "brief" and args.dry_run:
         _, entries = validated_brief(args.date, args.slot, card, report)
         preview_status(args.state, entries)
@@ -887,6 +951,9 @@ def main(argv=None):
 def run(argv=None):
     try:
         return main(argv)
+    except audit.AuditError as error:
+        print(str(error), file=sys.stderr)
+        return 2
     except EventConflict as error:
         print(str(error), file=sys.stderr)
         return 3
@@ -897,7 +964,8 @@ def run(argv=None):
         safe = ("invalid review evidence", "missing coverage", "invalid coverage", "incorrect region, type or count",
                 "missing category evidence", "missing publication context", "mobile issue count mismatch",
                 "mobile events require evidence", "missing publication status", "reviewer required",
-                "independent review digest required", "at most two supplementary IT issues",
+                "independent review digest required", "inventory mismatch", "missing reader evidence", "expected coverage line",
+                "duplicate eligible event", "missing P1-P4 inventory",
                 "IT coverage requires", "missing mobile event", "scheduled period", "scheduled mobile", "invalid source observation", "collection window",
                 "invalid briefing header", "missing or duplicate search", "invalid search result",
                 "missing critical", "invalid mobile", "use two or three sentences", "invalid briefing field",
