@@ -14,7 +14,7 @@ OVERLAP = timedelta(hours=2)
 BACKFILL = timedelta(days=7)
 
 
-def prior_checks(path, cutoff, *, counts=None):
+def prior_checks(path, cutoff, *, counts=None, gaps=None):
     checks, review = {}, []
     if not path.exists():
         return checks, review
@@ -47,6 +47,15 @@ def prior_checks(path, cutoff, *, counts=None):
                     checks[source] = datetime.fromisoformat(end)
                 else:
                     checks.setdefault(source, datetime.fromisoformat(start))
+        if gaps is not None and "coverage_gaps" in tables:
+            for source, start, end, reason in db.execute("""SELECT source,start,end,closed_reason FROM coverage_gaps
+                WHERE completed IS NOT NULL AND event IN
+                (SELECT event FROM source_checks WHERE completed IS NOT NULL AND cutoff < ?)
+                ORDER BY completed,rowid""", (cutoff.isoformat(),)):
+                if reason:
+                    gaps.pop(source, None)
+                else:
+                    gaps[source] = [start, end]
     return checks, review
 
 
@@ -102,6 +111,10 @@ def validate(card, text, window, now):
             entries = [line[len(prefix):] for line in footer.splitlines() if line.startswith(prefix)]
             if len(entries) != 1 or not re.fullmatch(r"(검색 확인|미확인|제한|실패) · \S.+", entries[0].strip()):
                 raise ValueError("missing coverage explanation")
+            if key in ("github", "geeknews") and entries[0].startswith("검색 확인"):
+                search = card.get("searches", {}).get("coverage:" + key)
+                if not data.get("audit") or not search or search.get("result") not in ("확인", "없음"):
+                    raise ValueError("missing coverage search")
     for item in card.get("events", []):
         stamp = item.get("official_at")
         if stamp and (datetime.fromisoformat(stamp.replace("Z", "+00:00")) > end if len(stamp) > 10
@@ -111,6 +124,10 @@ def validate(card, text, window, now):
 
 
 def stage(db, event, data, report=b""):
+    db.execute("""CREATE TABLE IF NOT EXISTS coverage_gaps (
+        event TEXT, source TEXT, start TEXT, end TEXT, closed_reason TEXT, completed TEXT,
+        PRIMARY KEY(event,source,start))""")
+    db.execute("DELETE FROM coverage_gaps WHERE event=? AND completed IS NULL", (event,))
     db.execute("""CREATE TABLE IF NOT EXISTS source_coverage (
         event TEXT, source TEXT, unknown INTEGER, oldest TEXT, review_from TEXT, row_warning INTEGER,
         explanation TEXT, PRIMARY KEY(event,source))""")
@@ -119,6 +136,37 @@ def stage(db, event, data, report=b""):
     db.execute("DELETE FROM source_coverage WHERE event=?", (event,))
     db.execute("DELETE FROM daily_reviews WHERE event=? AND completed IS NULL", (event,))
     if data:
+        cutoff = datetime.fromisoformat(data["cutoff"])
+        for source in ("geeknews", "github"):
+            if source not in data["coverage"] or source not in data["sources"]:
+                continue
+            previous = db.execute("""SELECT start,end,closed_reason FROM coverage_gaps WHERE source=?
+                AND completed IS NOT NULL ORDER BY completed DESC,rowid DESC LIMIT 1""",
+                                  (source,)).fetchone()
+            if previous and previous[2]:
+                previous = None
+            unknown, oldest, lower, _ = data["coverage"][source]
+            status = data["sources"][source][0]
+            current = (lower, oldest if oldest and datetime.fromisoformat(oldest) >
+                       datetime.fromisoformat(lower) else data["cutoff"]) if unknown else None
+            if not previous and not current:
+                continue
+            start = min((x[0] for x in (previous, current) if x), key=datetime.fromisoformat)
+            end = max((x[1] for x in (previous, current) if x), key=datetime.fromisoformat)
+            search = data.get("searches", {}).get("coverage:" + source, {})
+            reason = ("피드 확인" if previous and status == "ok" and oldest and
+                      datetime.fromisoformat(oldest) <= datetime.fromisoformat(previous[0]) else
+                      "검색 확인" if search.get("result") in ("확인", "없음") else None)
+            expiry = (cutoff - BACKFILL).isoformat()
+            if not reason and datetime.fromisoformat(start) < cutoff - BACKFILL:
+                if datetime.fromisoformat(end) > cutoff - BACKFILL:
+                    db.execute("INSERT INTO coverage_gaps VALUES (?,?,?,?,?,NULL)",
+                               (event, source, start, expiry, "7일 경과"))
+                    start = expiry
+                else:
+                    reason = "7일 경과"
+            db.execute("INSERT INTO coverage_gaps VALUES (?,?,?,?,?,NULL)",
+                       (event, source, start, end, reason))
         from src.review import persist
         persist(db, event, data.get("searches", {}))
         if "quality" in data:
@@ -150,6 +198,10 @@ def complete(db, event, now):
 
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='daily_reviews'").fetchone():
             db.execute("""UPDATE daily_reviews SET completed=? WHERE event=? AND completed IS NULL
+                          AND EXISTS (SELECT 1 FROM source_checks WHERE event=? AND completed IS NOT NULL)""",
+                       (now.isoformat(), event, event))
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='coverage_gaps'").fetchone():
+            db.execute("""UPDATE coverage_gaps SET completed=? WHERE event=? AND completed IS NULL
                           AND EXISTS (SELECT 1 FROM source_checks WHERE event=? AND completed IS NOT NULL)""",
                        (now.isoformat(), event, event))
 

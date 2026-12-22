@@ -578,6 +578,8 @@ def download(url, deadline=None, timeout=8, *, max_bytes=None, direct=False, tra
     with build_opener(*handlers).open(request, timeout=min(timeout, remaining)) as response:
         if trace is not None:
             trace.update(phase="read", http=response.status)
+            if target.hostname == "api.github.com":
+                trace["link"] = response.headers.get("Link", "")
         body = bytearray()
         while monotonic() < deadline:
             chunk = response.read1(min(65536, max_bytes + 1 - len(body)))
@@ -623,7 +625,10 @@ def fetch(source, now, details=False, telemetry=None, deadline=None, *, daily=Fa
         url = url.replace("&severity=critical", "")
     stats = {"source": source, "http": None, "parsed": 0, "latest": None}
     try:
-        if source == "msrc":
+        if daily and kind == "github" and since:
+            cursor = {}
+            stats["http"], body = download(url, deadline, trace=cursor)
+        elif source == "msrc":
             stats["http"], body = download(url, deadline, max_bytes=MSRC_BYTES)
         elif source == "cert-eu":
             stats["http"], body = cert_download(url, deadline, stats)
@@ -636,31 +641,71 @@ def fetch(source, now, details=False, telemetry=None, deadline=None, *, daily=Fa
         if kind == "github" and daily and since and items:
             page = 1
             seen = set()
+            cursors = set()
             while True:
                 stats["pages"] = page
                 dates = [datetime.fromisoformat(row["updated"]) for row in items if row["updated"]]
                 if len(dates) != len(items) or dates != sorted(dates, reverse=True):
                     stats.update(partial=1, limit="order")
                     break
-                if len(items) < page * 50 or dates[-1] < since:
+                if dates[-1] < since:
                     break
-                if page >= 5 or (deadline and monotonic() >= deadline):
+                if page >= 5 or (deadline and monotonic() >= deadline - 1):
                     stats.update(partial=1, limit="pages_or_deadline")
                     break
+                link = cursor.get("link", "")
+                if not link and len(items) < page * 50:
+                    break
+                match = re.search(r'<([^<>]+)>;\s*rel="next"', link)
+                if not match:
+                    if not link or 'rel="next"' in link or 'rel="prev"' not in link:
+                        stats.update(partial=1, limit="missing_cursor")
+                    break
+                # Never request the header URL. Only reuse a bounded opaque cursor.
+                token = parse_qs(match[1].partition("?")[2]).get("after", [])
+                if (not match[1].startswith(url + "&after=") or len(token) != 1
+                        or not re.fullmatch(r"[\w+/=-]{1,1024}", token[0], re.ASCII)
+                        or token[0] in cursors):
+                    stats.update(partial=1, limit="invalid_or_repeated_cursor")
+                    break
+                cursors.add(token[0])
                 seen.update(row["url"] for row in items)
                 page += 1
                 try:
-                    _, data = download(url + f"&page={page}", deadline)
+                    next_cursor = {}
+                    next_url = url + "&" + urlencode({"after": token[0]})
+                    if deadline:
+                        # A slow later page must not keep the first page out of bounded_map.
+                        response = Queue(maxsize=1)
+                        def receive():
+                            try:
+                                response.put((download(next_url, deadline - 1, trace=next_cursor), None))
+                            except Exception as error:
+                                response.put((None, error))
+                        Thread(target=receive, daemon=True).start()
+                        try:
+                            result, error = response.get(timeout=max(0, deadline - monotonic() - 0.5))
+                        except Empty:
+                            stats.update(partial=1, limit="pages_or_deadline")
+                            break
+                        if error:
+                            raise error
+                        _, data = result
+                    else:
+                        _, data = download(next_url, deadline, trace=next_cursor)
+                    cursor = next_cursor
                     stats["bytes"] += len(data)
                     more = [row for row in parse_feed(source, kind, data, now, stats, deadline, daily=True) if row]
                     if not more:
+                        stats.update(partial=1, limit="empty_cursor_page")
                         break
                     if all(row["url"] in seen for row in more):
                         stats.update(partial=1, limit="repeated_page")
                         break
                     items.extend(more)
                 except Exception as exc:
-                    stats.update(partial=1, error="NextPage:" + type(exc).__name__)
+                    stats.update(partial=1, error="NextPage:" + type(exc).__name__ +
+                                 (":" + str(exc.code) if isinstance(exc, HTTPError) else ""))
                     break
         items.sort(key=lambda item: max(item["published"] or "", item["updated"] or ""), reverse=True)
         if not daily and kind != "kev" and len(items) > MAX_ITEMS:
@@ -684,7 +729,8 @@ def fetch(source, now, details=False, telemetry=None, deadline=None, *, daily=Fa
         if str(exc) == "feed exceeds limit":
             stats["limit"] = "bytes"
         stats["http"] = getattr(exc, "code", stats["http"])
-        stats["error"] = type(exc).__name__
+        stats["error"] = ("RateLimit:403" if source == "github" and isinstance(exc, HTTPError)
+                          and exc.code == 403 else type(exc).__name__)
         print(f"{source}: {type(exc).__name__}", file=sys.stderr)
         return None
     finally:

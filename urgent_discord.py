@@ -405,7 +405,8 @@ def send_brief(db, day, slot, card=None, report=None, *, strict=False, manual_ro
         body, entries = validated_brief(day, slot, card, report, strict=strict)
         print("card:", end=" ")
         status = send(db, event, "card", body, entries=entries,
-                      snapshot=(json.dumps(body), report), collection=card.get("collection") if strict else None)
+                      snapshot=(json.dumps(body), report),
+                      collection=card.get("collection") if strict else None)
         if status:
             return status
     stages = dict(db.execute("SELECT revision, status FROM deliveries WHERE event = ?", (event,)))

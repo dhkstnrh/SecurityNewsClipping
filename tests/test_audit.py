@@ -19,6 +19,8 @@ def scheduled_fixture(root, card, report):
     audit.start_edit(root)
     with (root / "search.jsonl").open("w", encoding="utf8") as out:
         for name, row in c["searches"].items():
+            if row["result"] == "미확인":
+                continue
             value = {"확인": "관련", "없음": "0건"}.get(row["result"], row["result"])
             print(json.dumps([name, value, row["at"], "fixture"]), file=out)
         for tier, group in c["edition_plan"].items():
@@ -26,7 +28,7 @@ def scheduled_fixture(root, card, report):
                 print(json.dumps([tier+area, "관련", group[area]["at"], "fixture"]), file=out)
     audit.compile_review(root, c)
     audit.save(root / "card.json", c)
-    text = report.read_text(encoding="utf8") + "\n- 후보 판단 0/0 · 미열람 0\n"
+    text = report.read_text(encoding="utf8") + "\n- 후보 판단 0/0 · 원문 확인 0 · 제목 판단 0 · 미열람 0\n"
     (root / "report.md").write_text(text, encoding="utf8")
     return root / "card.json", root / "report.md"
 
@@ -103,9 +105,33 @@ class Audit(unittest.TestCase):
         for choices in ({}, {"1":["채택","확인","between"]}):
             with self.assertRaises(ValueError):
                 audit.compare(index, choices, set())
-        self.assertEqual(audit.compare(index, {"1":["미열람","",""]}, set()), (1, ["1"]))
-        self.assertEqual(audit.compare(index, {"1":["비대상","별도 검토 필요",""]}, set()), (0, ["1"]))
+        self.assertEqual(audit.compare(index, {"1":["미열람","",""]}, set()), (1, ["1"], 0, 0, 0))
+        self.assertEqual(audit.compare(index, {"1":["비대상","별도 검토 필요",""]}, set()), (0, ["1"], 0, 1, 1))
         self.assertEqual(audit.assess({"between":{"state":"신규"}}, set(), {})["missing"], ["between"])
+
+    def test_coverage_search_requires_log(self):
+        ex = Path(__file__).resolve().parents[1] / "examples"
+        card, report = scheduled_fixture(self.root, ex / "card.json", ex / "report.md")
+        c = audit.read(card)
+        c["searches"]["coverage:github"].update(result="없음", at=self.now.isoformat(),
+                                                     query="site:github.com/advisories")
+        with self.assertRaisesRegex(audit.AuditError, "missing search result"):
+            audit.searches(self.root, c)
+        c["searches"]["coverage:github"]["result"] = "미확인"
+        with self.assertRaisesRegex(ValueError, "missing coverage search"):
+            from src import editorial
+            from datetime import timedelta
+            window = editorial.briefing_window(self.state, datetime.fromisoformat(c["collection"]["cutoff"]).date(), "1300")
+            checkpoints.validate(c, report.read_text(encoding="utf8").replace("github · 실패", "github · 검색 확인"),
+                                 window, datetime.fromisoformat(c["collection"]["cutoff"]) + timedelta(minutes=1))
+
+    def test_repeated_decisions_are_title_only(self):
+        index = {str(i): {"title": f"ordinary {i}"} for i in range(6)}
+        decisions = {key: ["보류", "제목만 보고 일괄 보류함", ""] for key in index}
+        self.assertEqual(audit.compare(index, decisions, set())[2:], (0, 6, 6))
+        index["1"]["title"] = "개인정보 100만명 유출"
+        with self.assertRaisesRegex(audit.AuditError, "individual review reason"):
+            audit.compare(index, decisions, set())
 
     def test_independent(self):
         cases = {str(i): {"state":"신규"} for i in range(10)}
@@ -180,6 +206,29 @@ class Audit(unittest.TestCase):
         with patch.object(urgent_discord, "main", side_effect=ValueError("audit: private-content")), redirect_stderr(err):
             self.assertEqual(urgent_discord.run([]), 2)
         self.assertNotIn("private-content", err.getvalue())
+
+    def test_source_row_and_offset_are_independent(self):
+        import io
+        import sys
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        audit.save(self.root / "index.json", {"150": {"title": "fixture"}})
+        path = self.root / "source.txt"
+        path.write_text("### Mitigation\n" + "A" * 4500 + "TAIL", encoding="utf8")
+        def show(*options):
+            output = io.StringIO()
+            with patch.object(sys, "argv", ["audit", "source", str(self.root), *options, "--file", str(path)]), redirect_stdout(output):
+                audit.main()
+            return output.getvalue()
+        first = show("--row", "150")
+        self.assertIn("Mitigation", first[:150])
+        self.assertIn("--row 150 --offset 4000", first)
+        self.assertEqual(audit.read(self.root / "index.json")["150"]["title"], "fixture")
+        self.assertEqual(len((self.root / "source.jsonl").read_text().splitlines()), 1)
+        self.assertIn("TAIL", show("--row", "150", "--offset", "4000"))
+        self.assertIn("TAIL", show("4000"))
+        with self.assertRaisesRegex(audit.AuditError, "source row"):
+            show("--row", "151")
 
     @unittest.skipUnless(__import__("os").name == "nt", "Windows PowerShell 5.1")
     def test_powershell_51(self):

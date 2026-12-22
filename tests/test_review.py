@@ -98,7 +98,7 @@ class ReviewTests(unittest.TestCase):
     def test_search_failure_and_omission_are_distinct(self):
         review.scheduled(self.card, self.now, True, self.report)
         checkpoints.stage(self.db, "daily:test", self.card["collection"], self.report.encode())
-        self.assertEqual(self.db.execute("SELECT count(*) FROM review_log").fetchone()[0], 12)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM review_log").fetchone()[0], 13)
         row = self.card["searches"]["CISA"]
         row["result"] = "미확인"
         with self.assertRaises(ValueError):
@@ -148,6 +148,44 @@ class ReviewTests(unittest.TestCase):
                 self.assertFalse(patch_reviews(path, end + timedelta(days=2), []))
             finally:
                 db.close()
+
+    def test_scheduled_send_persists_patch_and_edition(self):
+        import tempfile
+        from contextlib import closing
+        from unittest.mock import patch
+        from daily_feeds import patch_reviews
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "isolated.sqlite3"
+            notice = {"source": "php", "title": "PHP security release",
+                      "url": "https://www.php.net/archive/2026.php#2026-12-17-1"}
+            tasks = patch_reviews(state, self.now - timedelta(minutes=5), [notice])
+            key, = tasks
+            self.card["collection"]["patch_reviews"] = tasks
+            self.card["patch_decisions"][key] = {**self.card["searches"]["Apple"],
+                "decision": "보류", "reason": "공식 공지의 적용 조건을 원문에서 추가 확인"}
+            review.scheduled(self.card, self.now, True, self.report)
+            def transport(url, body=None):
+                if body is None:
+                    return {"channel_id": sender.CHANNEL}
+                message = {"id": str(123456789012345 * 1000 + 678 + len(sent)), "channel_id": sender.CHANNEL}
+                sent.append(body)
+                if isinstance(body, tuple):
+                    filename, report, content = body
+                    return {**message, "content": content,
+                            "attachments": [{"filename": filename, "size": len(report)}]}
+                return {**message, **body}
+            sent = []
+            with closing(feeds.connect(state)) as db, patch.object(sender, "webhook", return_value="mock"), \
+                 patch.object(sender, "discord", side_effect=transport), \
+                 patch.object(sender, "multipart_report", side_effect=transport):
+                db.execute(sender.DELIVERY_SCHEMA)
+                self.assertEqual(sender.send_brief(db, self.now.date(), "1300", self.card,
+                                                   self.report.encode(), strict=True), 0)
+                self.assertEqual(dict(db.execute("SELECT source,count(*) FROM review_log WHERE subject=? GROUP BY source",
+                                                 ("daily:2026-12-11:1300",)))[key], 1)
+                self.assertEqual(db.execute("SELECT count(*) FROM review_log WHERE source LIKE 'edition:%'").fetchone()[0], 4)
+                self.assertEqual(db.execute("SELECT count(*) FROM review_log WHERE source='coverage:github'").fetchone()[0], 1)
+            self.assertEqual(patch_reviews(state, self.now + timedelta(days=1), []), tasks)
 
     def test_urgent_rejection_is_not_daily_rejection(self):
         import tempfile

@@ -1,5 +1,7 @@
 import json
+import io
 import sqlite3
+import time
 import unittest
 from contextlib import closing
 from copy import deepcopy
@@ -7,6 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 import daily_feeds as daily
 import urgent_collector as feeds
@@ -62,6 +65,9 @@ class Candidate(unittest.TestCase):
         data = self.card["collection"]
         data["sources"]["msrc"][0] = "failed"
         data["sources"]["github"][0] = "ok"
+        data["coverage"]["github"][0] = False
+        data["sources"]["geeknews"][0] = "ok"
+        data["coverage"]["geeknews"][0] = True
         next_day = NOW + timedelta(days=1)
         checkpoints.stage(self.db, SLOT, data)
         self.db.commit()
@@ -71,10 +77,11 @@ class Candidate(unittest.TestCase):
         def batch(name):
             return ([dict(source=name, url=name + str(hours), updated=None,
                           published=(NOW - timedelta(hours=hours)).isoformat()) for hours in (0, 1, 4)], {})
-        with patch.object(daily, "scan_feeds", return_value={k: batch(k) for k in ("msrc", "github")}):
+        with patch.object(daily, "scan_feeds", return_value={k: batch(k) for k in ("msrc", "github", "geeknews")}):
             result = daily.collect(self.state, next_day.date(), "1300", next_day)
         self.assertEqual(result["sources"]["msrc"]["selected"], 3)
         self.assertEqual(result["sources"]["github"]["selected"], 2)
+        self.assertEqual(result["sources"]["geeknews"]["selected"], 2)
         self.assertEqual({r["window_status"] for r in result["articles"]}, {"late_overlap_verify"})
 
     def test_paging_and_next_page_failure(self):
@@ -86,11 +93,183 @@ class Candidate(unittest.TestCase):
         for second, size, partial in [((200, page(49, 3)), 53, False), (TimeoutError(), 50, True),
                                       ((200, page(0, 50)), 50, True)]:
             stats = {}
-            with patch.object(feeds, "download", side_effect=[(200, page(0, 50)), second]) as get:
+            def respond(url, deadline, trace):
+                if "&after=" not in url:
+                    trace["link"] = f'<{url}&after=next%3D>; rel="next"'
+                    return 200, page(0, 50)
+                self.assertTrue(url.endswith("&after=next%3D"))
+                if isinstance(second, Exception):
+                    raise second
+                return second
+            with patch.object(feeds, "download", side_effect=respond) as get:
                 rows = feeds.fetch("github", NOW, telemetry=stats, daily=True, since=NOW - timedelta(hours=1))
             self.assertEqual(get.call_count, 2)
             self.assertEqual(len(rows), size)
             self.assertEqual(bool(stats["github"].get("partial")), partial)
+
+    def test_cursor_boundary_and_invalid_next(self):
+        data = json.dumps([dict(ghsa_id=str(i), summary="fixture", published_at=NOW.isoformat(),
+                                html_url=f"https://github.com/advisories/{i}", updated_at=NOW.isoformat())
+                           for i in range(50)]).encode()
+        for bad, calls in [(True, 1), (False, 2)]:
+            def download(url, deadline, trace):
+                target = "https://example.org/" if bad else url.split("&after=")[0]
+                trace["link"] = f'<{target}&after=test>; rel="next"'
+                return 200, data
+            stats = {}
+            with patch.object(feeds, "download", side_effect=download) as get:
+                rows = feeds.fetch("github", NOW, telemetry=stats, daily=True, since=NOW)
+            self.assertEqual((len(rows), get.call_count), (50, calls))
+            self.assertTrue(stats["github"]["partial"])
+
+    def test_cursor_repeat_with_distinct_body_and_empty_page(self):
+        def page(first, size=50):
+            return json.dumps([dict(ghsa_id=str(i), summary="fixture", published_at=NOW.isoformat(),
+                                    html_url=f"https://github.com/advisories/{i}", updated_at=NOW.isoformat())
+                               for i in range(first, first + size)]).encode()
+        for second, expected, limit in ((page(50), 100, "invalid_or_repeated_cursor"),
+                                        (b"[]", 50, "empty_cursor_page")):
+            calls = 0
+            def respond(url, deadline=None, trace=None):
+                nonlocal calls
+                calls += 1
+                trace["link"] = f'<{url.split("&after=")[0]}&after=same>; rel="next"'
+                return 200, page(0) if calls == 1 else second
+            with patch.object(feeds, "download", side_effect=respond):
+                stats = {}
+                rows = feeds.fetch("github", NOW, telemetry=stats, daily=True, since=NOW)
+            self.assertEqual((len(rows), stats["github"]["limit"]), (expected, limit))
+
+    def test_full_page_without_cursor_and_rate_limit(self):
+        page = json.dumps([dict(ghsa_id=str(i), summary="fixture", published_at=NOW.isoformat(),
+                                html_url=f"https://github.com/advisories/{i}", updated_at=NOW.isoformat())
+                           for i in range(50)]).encode()
+        with patch.object(feeds, "download", return_value=(200, page)):
+            stats = {}
+            self.assertEqual(len(feeds.fetch("github", NOW, telemetry=stats, daily=True, since=NOW)), 50)
+            self.assertEqual(stats["github"]["limit"], "missing_cursor")
+        failure = HTTPError("https://api.github.com", 403, "rate limit", {}, io.BytesIO())
+        with patch.object(feeds, "download", side_effect=failure):
+            stats = {}
+            self.assertIsNone(feeds.fetch("github", NOW, telemetry=stats, daily=True, since=NOW))
+            self.assertEqual(stats["github"]["error"], "RateLimit:403")
+        def second(url, deadline=None, trace=None):
+            if "after=" in url:
+                raise HTTPError(url, 403, "rate limit", {}, io.BytesIO())
+            trace["link"] = f'<{url}&after=next>; rel="next"'
+            return 200, page
+        with patch.object(feeds, "download", side_effect=second):
+            stats = {}
+            self.assertEqual(len(feeds.fetch("github", NOW, telemetry=stats, daily=True, since=NOW)), 50)
+            self.assertEqual(stats["github"]["error"], "NextPage:HTTPError:403")
+
+    def test_scan_deadline_preserves_first_page(self):
+        page = json.dumps([dict(ghsa_id=str(i), summary="fixture", published_at=NOW.isoformat(),
+                                html_url=f"https://github.com/advisories/{i}", updated_at=NOW.isoformat())
+                           for i in range(50)]).encode()
+        def respond(url, deadline=None, trace=None):
+            if "after=" in url:
+                time.sleep(2)
+            else:
+                trace["link"] = f'<{url}&after=next>; rel="next"'
+            return 200, page
+        from src import trends
+        with patch.object(feeds, "FEEDS", {"github": feeds.FEEDS["github"]}), \
+             patch.object(feeds, "DAILY_FEEDS", {}), patch.object(trends, "DAILY", {}), \
+             patch.object(feeds, "SCAN_SECONDS", 1.5), patch.object(feeds, "download", side_effect=respond):
+            batch, stats = feeds.scan_feeds(NOW, daily=True, github_since=NOW)["github"]
+        self.assertEqual(len(batch), 50)
+        self.assertEqual(stats["limit"], "pages_or_deadline")
+
+    def test_geeknews_failure_gap_survives_unknowns(self):
+        base = deepcopy(self.card["collection"])
+        for i, state in enumerate(("ok", "failed", "ok", "ok", "ok")):
+            when = NOW + timedelta(hours=i * 6)
+            data = deepcopy(base)
+            data["start"] = (when - timedelta(hours=6)).isoformat()
+            data["cutoff"] = when.isoformat()
+            data["sources"]["geeknews"] = [state, when.isoformat()]
+            data["coverage"]["geeknews"] = [i >= 1, (when - timedelta(hours=2)).isoformat() if state == "ok" else None,
+                                               (when - timedelta(hours=6)).isoformat(), False]
+            event = f"daily:test:{i}"
+            self.db.executemany("INSERT INTO deliveries VALUES (?,?,'sent',?,?)",
+                                [(event, step, when.isoformat(), step+str(i)) for step in ("card", "report")])
+            checkpoints.stage(self.db, event, data)
+            checkpoints.complete(self.db, event, when)
+            self.db.commit()
+            if i >= 2:
+                gaps = {}
+                checks, _ = checkpoints.prior_checks(self.state, when + timedelta(seconds=1), gaps=gaps)
+                self.assertEqual(checks["geeknews"], when)
+                self.assertEqual(gaps["geeknews"][0], (NOW).isoformat())
+        when += timedelta(hours=6)
+        data = deepcopy(base)
+        data["start"] = (when - timedelta(hours=6)).isoformat()
+        data["cutoff"] = when.isoformat()
+        data["sources"]["geeknews"] = ["ok", when.isoformat()]
+        data["coverage"]["geeknews"] = [True, (when - timedelta(hours=2)).isoformat(),
+                                           data["start"], False]
+        data["searches"] = {"coverage:geeknews": {"result": "없음"}}
+        event = "daily:test:closed"
+        self.db.executemany("INSERT INTO deliveries VALUES (?,?,'sent',?,?)",
+                            [(event, step, when.isoformat(), step) for step in ("card", "report")])
+        checkpoints.stage(self.db, event, data)
+        checkpoints.complete(self.db, event, when)
+        self.db.commit()
+        self.assertEqual(self.db.execute("SELECT closed_reason FROM coverage_gaps WHERE event=? AND source='geeknews'",
+                                         (event,)).fetchone()[0], "검색 확인")
+        gaps = {}
+        checkpoints.prior_checks(self.state, when + timedelta(seconds=1), gaps=gaps)
+        self.assertNotIn("geeknews", gaps)
+        later = when + timedelta(hours=6)
+        data["start"], data["cutoff"] = when.isoformat(), later.isoformat()
+        data["coverage"]["geeknews"][2] = when.isoformat()
+        data["coverage"]["geeknews"][1] = (when + timedelta(hours=2)).isoformat()
+        data["searches"] = {}
+        checkpoints.stage(self.db, "daily:test:new", data)
+        self.assertEqual(self.db.execute("SELECT start FROM coverage_gaps WHERE event='daily:test:new' AND source='geeknews'").fetchone()[0],
+                         when.isoformat())
+
+    def test_expired_gap_keeps_recent_failure(self):
+        for event, cutoff, lower in (("daily:old", NOW - timedelta(days=6), NOW - timedelta(days=8)),
+                                     ("daily:new", NOW, NOW - timedelta(hours=12))):
+            data = deepcopy(self.card["collection"])
+            data["start"], data["cutoff"] = lower.isoformat(), cutoff.isoformat()
+            data["sources"]["geeknews"] = ["failed", cutoff.isoformat()]
+            data["coverage"]["geeknews"] = [True, None, lower.isoformat(), False]
+            self.db.executemany("INSERT INTO deliveries VALUES (?,?,'sent',?,?)",
+                                [(event, step, cutoff.isoformat(), step + event) for step in ("card", "report")])
+            checkpoints.stage(self.db, event, data)
+            checkpoints.complete(self.db, event, cutoff)
+            self.db.commit()
+        records = self.db.execute("SELECT start,end,closed_reason FROM coverage_gaps WHERE event='daily:new' AND source='geeknews' ORDER BY rowid").fetchall()
+        self.assertEqual(len(records), 2)
+        self.assertEqual(records[0][2], "7일 경과")
+        self.assertEqual(records[1][0], (NOW - timedelta(days=7)).isoformat())
+        self.assertIsNone(records[1][2])
+        self.assertEqual(records[1][1], NOW.isoformat())
+        gaps = {}
+        checkpoints.prior_checks(self.state, NOW + timedelta(seconds=1), gaps=gaps)
+        self.assertEqual(gaps["geeknews"], list(records[1][:2]))
+
+    def test_unsorted_atom_keeps_candidates(self):
+        from src import trends
+        entries = "".join(f"<entry><title>sample {i}</title><id>https://news.hada.io/topic?id={i}</id>"
+                          f"<published>{(NOW + timedelta(minutes=i)).isoformat()}</published></entry>"
+                          for i in (1, 2))
+        stats = dict(parsed=0, latest=None)
+        self.assertEqual(len(list(trends.parse("geeknews", ("<feed>"+entries+"</feed>").encode(),
+                                               NOW, stats, None))), 2)
+        self.assertTrue(stats["partial"])
+
+    def test_discovery_gap(self):
+        row = dict(coverage_unknown=True, oldest=None, review_from=NOW.isoformat(),
+                   checked_at=NOW.isoformat(), limit=None, error=None, status="ok")
+        tasks = daily.coverage_tasks({"github-trending": row, "geeknews": row,
+                                     "github": dict(row, coverage_unknown=False)}, NOW)
+        self.assertEqual(set(tasks), {"github-trending", "geeknews"})
+        self.assertIsNone(tasks["github-trending"]["oldest"])
+        self.assertIn("/new", tasks["geeknews"]["action"])
 
     def test_limits_distinct_from_outage(self):
         stats = {}

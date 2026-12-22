@@ -44,6 +44,7 @@ def parse(source, body, now, stats, deadline):
         root = ElementTree.fromstring(body)
         if root.tag.split("}")[-1] != "feed":
             raise ValueError("expected Atom feed")
+        previous = None
         for row in feeds.limited_rows(root.findall("{*}entry"), stats, deadline):
             title = feeds.clean(row.findtext("{*}title"))
             link = row.findtext("{*}id") or ""
@@ -52,6 +53,10 @@ def parse(source, body, now, stats, deadline):
             if not (title and (published or updated) and re.fullmatch(r"https://news\.hada\.io/topic\?id=\d{1,12}", link)):
                 stats["partial"] = stats.get("partial", 0) + 1
                 continue
+            stamp = published or updated
+            if previous and stamp > previous:
+                stats.update(limit="not_newest_first", partial=stats.get("partial", 0) + 1)
+            previous = stamp
             feeds.record_entry(stats, title, published, updated)
             yield title, link, published, updated
     else:

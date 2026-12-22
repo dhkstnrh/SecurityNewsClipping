@@ -230,6 +230,13 @@ def searches(root, card):
             outcome, row["at"] = rows[name]
             check(row["result"] == {"관련": "확인", "0건": "없음", "부적격": "없음",
                                     "실패": "실패", "제한": "제한"}[outcome], "search mismatch")
+    for source, (unknown, *_rest) in card["collection"]["coverage"].items():
+        if unknown and source in ("github", "geeknews"):
+            name = "coverage:" + source
+            check(name in card["searches"], "missing coverage search")
+            check(card["searches"][name]["result"] == ("미확인" if name not in rows else
+                  {"관련": "확인", "0건": "없음", "부적격": "없음", "실패": "실패", "제한": "제한"}[rows[name][0]]),
+                  "coverage search mismatch")
     for tier, group in card["edition_plan"].items():
         for area in ("국내", "해외"):
             row = group[area]
@@ -250,9 +257,11 @@ def assess(cases, actual, reasons):
                 missing=sorted(missing))
 
 
-def compare(index, decisions, actual):
+def compare(index, decisions, actual, opened=()):
     check(set(index) == set(decisions), "row mismatch")
     unread, audit = 0, []
+    title_only = original = 0
+    repeated = {}
     for key, row in index.items():
         decision, why, event = decisions[key]
         check(decision in ("채택", "중복", "비대상", "보류", "미열람"), "decision")
@@ -266,13 +275,19 @@ def compare(index, decisions, actual):
         check(why.strip(), "reason")
         if signal(row["title"]) or "urgent" in row:
             check(len(why.strip()) >= 10, "review reason")
+            check(why.strip() not in repeated, "individual review reason")
+        repeated[why.strip()] = repeated.get(why.strip(), 0) + 1
+        if key in opened:
+            original += 1
+        else:
+            title_only += 1
         if decision == "채택":
             check(event.lower() in actual, "missing selected event")
         elif decision == "중복":
             check(event.strip(), "prior")
         else:
             audit.append(key)
-    return unread, audit
+    return unread, audit, original, title_only, max(repeated.values(), default=0)
 
 
 def compile_review(root, card):
@@ -283,7 +298,9 @@ def compile_review(root, card):
     check(mark["sample"] == digest(sample) and sample["at"] <= mark["at"]
           and sample["audit"] == data["audit"] == digest([data["cutoff"], index]), "frozen input")
     actual = {x["event"].lower() for x in card["events"] if x.get("mode") != "digest"}
-    unread, _ = compare(index, decisions, actual)
+    opened_log = root / "source.jsonl"
+    opened = {json.loads(line)[0] for line in opened_log.read_text(encoding="utf8").splitlines()} if opened_log.exists() else set()
+    unread, _, original, title_only, repeated = compare(index, decisions, actual, opened)
     display_log = root / "display.jsonl"
     seen = dict(json.loads(line) for line in display_log.read_text(encoding="utf8").splitlines()) if display_log.exists() else {}
     rows = list(titles(index))
@@ -297,12 +314,15 @@ def compile_review(root, card):
     metrics = dict(rule=RULE, response=[len(good), len(sources)],
                    coverage=[sum(not data["coverage"][s][0] for s in good), len(sources)],
                    decisions=[len(index)-unread, len(index)], unread=unread,
+                   original=original, title_only=title_only,
                    inventory=[len(actual), sum(len(g["eligible"]) for g in card["edition_plan"].values())],
                    seal=digest([mark, decisions, logs, card["edition_plan"]]))
     data["quality"] = metrics
     if unread and unread * 2 >= len(index):
         print("audit: at least half of candidates unread")
-    print(f"- 후보 판단 {len(index)-unread}/{len(index)} · 미열람 {unread}")
+    if repeated >= 5:
+        print("audit: repeated decision reason")
+    print(f"- 후보 판단 {len(index)-unread}/{len(index)} · 원문 확인 {original} · 제목 판단 {title_only} · 미열람 {unread}")
 
 
 def mitigation(item, section, previous):
@@ -350,7 +370,7 @@ def verify(root, card, report):
                 for x in g["eligible"] if x["url"] == row["url"]}, "source decision")
     q = card["collection"]["quality"]
     done, total = q["decisions"]
-    check(f"- 후보 판단 {done}/{total} · 미열람 {q['unread']}" in report.split("**📡 수집 현황**")[-1].splitlines(),
+    check(f"- 후보 판단 {done}/{total} · 원문 확인 {q['original']} · 제목 판단 {q['title_only']} · 미열람 {q['unread']}" in report.split("**📡 수집 현황**")[-1].splitlines(),
           "missing processing footer")
     sections = re.split(r"(?m)^#### \d+\. ", report)[1:]
     tables = {}
@@ -376,7 +396,7 @@ def evaluate(root, card, report, judgement):
     cases = sample["cases"]
     check(set(judgement["reasons"]) <= set(cases), "sample explanations")
     result = assess(cases, actual, judgement["reasons"])
-    unread, audit = compare(index, decisions, actual)
+    unread, audit, _, _, _ = compare(index, decisions, actual)
     groups = strata(index, sample["audit"])
     check(all(judgement["spot"].get(k, "").strip() for group in groups for k in group), "spot audit")
     result.update(card["collection"]["quality"], cutoff=card["collection"]["cutoff"], facts=facts,
@@ -403,16 +423,27 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["freeze", "titles", "source", "search", "sample", "evaluate", "five"])
     parser.add_argument("--file", type=Path, help="UTF-8 source or search response")
+    parser.add_argument("--row", help="Candidate row to record as opened")
+    parser.add_argument("--offset", type=int, help="Character position for continuing a source")
     parser.add_argument("root", type=Path)
     parser.add_argument("args", nargs="*")
     opt = parser.parse_args()
     root, args = opt.root, opt.args
+    if opt.action != "source":
+        check(opt.row is None and opt.offset is None, "source options")
     if opt.action == "freeze":
         freeze(root, read(Path(args[0])))
     elif opt.action == "titles":
         display(root, int(args[0]))
     elif opt.action in ("source", "search"):
         import sys
+        if opt.action == "source":
+            check(len(args) <= 1 and (not args or args[0].isdigit()) and
+                  not (args and opt.offset is not None), "source offset")
+            offset = opt.offset if opt.offset is not None else int(args[0]) if args else 0
+            check(offset >= 0, "source offset")
+            if opt.row is not None:
+                check(opt.row.isdigit() and opt.row in read(root / "index.json"), "source row")
         body = input_text(opt.file, sys.stdin)
         if blocked(body) or not body.strip():
             if opt.action == "search":
@@ -420,11 +451,16 @@ def main():
             raise AuditError("audit: source unavailable")
         if opt.action == "search":
             record_search(root, args[0], args[1], body)
+        elif opt.row is not None:
+            with (root / "source.jsonl").open("a", encoding="utf8") as stream:
+                stream.write(json.dumps([opt.row, digest(body), datetime.now(UTC).isoformat()]) + "\n")
         content = evidence(body) if opt.action == "source" else body
-        offset = int(args[0]) if args and opt.action == "source" else 0
+        offset = offset if opt.action == "source" else 0
         print(content[offset:offset+4000])
         if len(content) > offset+4000:
-            print("잘림 · source", offset+4000)
+            row = " --row " + opt.row if opt.row is not None else ""
+            file = " --file " + json.dumps(str(opt.file), ensure_ascii=False) if opt.file else ""
+            print(f"잘림 · python -B -X utf8 -m src.audit source {json.dumps(str(root), ensure_ascii=False)}{row} --offset {offset+4000}{file}")
     elif opt.action == "sample":
         print(strata(read(root / "index.json"), read(root / "sample.json")["audit"]))
     elif opt.action == "evaluate":

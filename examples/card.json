@@ -521,6 +521,16 @@
     "patch_reviews": {}
   },
   "searches": {
+    "coverage:github": {
+      "at": null,
+      "query": null,
+      "result": "미확인",
+      "url": null,
+      "grade": "미확인",
+      "decision": "보류",
+      "reason": "가상 커서 반복으로 확인하지 못함",
+      "prior": "없음"
+    },
     "S2W": {
       "at": "2026-12-11T13:02:00+09:00",
       "query": "site:s2w.inc security",

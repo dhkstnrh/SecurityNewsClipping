@@ -144,6 +144,27 @@ def patch_reviews(path, cutoff, articles):
     return tasks
 
 
+def coverage_tasks(sources, end, gaps=None):
+    tasks = {}
+    for key in ("github", "geeknews", "github-trending", WEEKLY):
+        row = sources.get(key)
+        if not row or not row["coverage_unknown"] and not (gaps and key in gaps):
+            continue
+        reason = row["limit"] or row["error"] or (row["status"] if row["status"] != "ok"
+                  else "ranking_without_date" if key.startswith("github-trending") else "window_not_proven")
+        if key == "geeknews":
+            action = "https://news.hada.io/new 최신글과 site:news.hada.io/topic 검색 대조. 상대시간은 원문 확인, 차단 시 중단"
+        elif key == "github":
+            action = "https://github.com/advisories 검색에서 업데이트 시각과 최초 발표·패치 구분"
+        else:
+            action = "순위 관측만 가능. 직전 목록과 함께 공식 Releases published_at 또는 변경 공지에서 변경 시각 확인"
+        tasks[key] = dict(start=row["review_from"], end=end.isoformat(), oldest=row["oldest"],
+                          observed=row["checked_at"], reason=reason, action=action)
+        if gaps and key in gaps:
+            tasks[key]["이전 공백"] = gaps[key]
+    return tasks
+
+
 def collect(path, day, slot, now, *, weekly=False, pages=False):
     if slot == "manual":
         end = now.astimezone(KST).replace(second=0, microsecond=0)
@@ -159,7 +180,8 @@ def collect(path, day, slot, now, *, weekly=False, pages=False):
         raise ValueError("collection before cutoff")
     end = cutoff
     counts = {"display_limit": 0, "age_limit": 0}
-    checks, review = prior_checks(path, cutoff, counts=counts)
+    gaps = {}
+    checks, review = prior_checks(path, cutoff, counts=counts, gaps=gaps)
 
     def floor(source):
         overlap = timedelta(days=1) if source in {"kakao-tech", "gcp"} else OVERLAP
@@ -241,6 +263,7 @@ def collect(path, day, slot, now, *, weekly=False, pages=False):
     result["collection"] = {"start": start.isoformat(), "cutoff": cutoff.isoformat(),
                             "sources": {key: [row["status"], row["checked_at"]] for key, row in sources.items()}}
     result["discovery_tasks"] = discovery_tasks(start, end)
+    result["coverage_tasks"] = coverage_tasks(sources, end, gaps)
     data = result["collection"]
     if slot == "manual":
         data["manual"] = True

@@ -70,8 +70,15 @@ P1부터 핵심과 상세 분량을 우선 배정한다. P번호는 사건 심�
 전문 수집 현황에는 예제처럼 등급별 한 줄씩 적는다. 예를 들어 - P2 · 적격 1 · 수록 1 · 국내 확인 · 해외 확인 형식이다. 0건이면 양쪽 확인 시에만 끝에 · 적격 없음, 그 외에는 · 판단 제한을 붙인다. raw 후보 수·검토 수와 구분한다. 결합 후 python -B -m src.checkpoints --compare PRIVATE/YYYY-MM-DD-0730/report.md PRIVATE/YYYY-MM-DD-0730/card.json 으로 실제 수록을 대조한다. 누락 시 원래 목록을 줄이지 말고 기사를 보완해 새 경로로 다시 결합하고 예약 dry-run을 확인한다. 스크립트는 검색 지시와 기록 검증을 맡으며 웹 검색 자체는 편집자가 수행한다.
 
 ## 정기판 필수 대조
-새 회차는 docs/AUDIT.md와 examples/audit.json을 먼저 읽는다. --pages --snapshot 직후 제목을 읽기 전에 독립 표본을 freeze한다. 별도 평가자가 없으면 미측정을 명시한다. python -B -X utf8 -m src.audit titles R 1부터 끝까지 모든 제목을 잘라내지 않고 화면에 출력한다. 검색 결과마다 즉시 search 명령으로 관련·0건·부적격·실패·제한을 분리하고 원문은 source로 잘림 없이 끝까지 표시한다. 적격 목록 전에 decisions.json에서 속보 Info 포함 모든 행에 정기 판단을 남긴다. 결합이 출력한 후보 판단·미열람 줄을 수집 현황에 추가한다. 기존 예약 회차의 카드·첨부 확정 뒤 sample과 evaluate를 수행하고 일반 3회·금요일 오후·월요일 오전의 결과를 five로 대조한다. 예약을 추가하지 않는다.
-취약점은 docs/AUDIT.md의 원문 표시·mitigation 계약을 지킨다. 권고 전문을 python -B -X utf8 -m src.audit source R --file R/source.txt 로 보내 끝까지 표시하고 조건·완화 범위·공식 링크를 사건마다 남긴다. 동일 제품·수정 계열의 표만 공유한다. 보안뉴스 번호 유실이나 상충은 미확정으로 두고 추정하지 않는다.
+새 회차는 docs/AUDIT.md와 examples/audit.json을 먼저 읽는다. --pages --snapshot 직후 제목을 읽기 전에 독립 표본을 freeze한다. 별도 평가자가 없으면 미측정을 명시한다. python -B -X utf8 -m src.audit titles R 1부터 끝까지 모든 제목을 잘라내지 않고 화면에 출력한다. 검색 결과마다 즉시 search 명령으로 관련·0건·부적격·실패·제한을 분리하고 원문은 source로 잘림 없이 끝까지 표시한다. 적격 목록 전에 decisions.json에서 속보 Info 포함 모든 행에 정기 판단을 남긴다. 결합이 출력한 후보 판단·원문 확인·제목 판단·미열람 줄을 수집 현황에 추가한다. 기존 예약 회차의 카드·첨부 확정 뒤 sample과 evaluate를 수행하고 일반 3회·금요일 오후·월요일 오전의 결과를 five로 대조한다. 예약을 추가하지 않는다.
+취약점은 docs/AUDIT.md의 원문 표시·mitigation 계약을 지킨다. 권고 전문을 python -B -X utf8 -m src.audit source R --row 행번호 --file R/source.txt 로 보내 끝까지 표시하고 조건·완화 범위·공식 링크를 사건마다 남긴다. 동일 제품·수정 계열의 표만 공유한다. 보안뉴스 번호 유실이나 상충은 미확정으로 두고 추정하지 않는다.
 
-PowerShell 5.1 기본 파이프를 쓰지 않는다. UTF-8 파일을 source R --file R/source.txt 및 search R 검색키 결과 --file R/result.txt 로 읽는다. 깨짐·HTTP 오류는 미확인 사유로 남긴다. 원문에 없음도 reason을 적는다.
+PowerShell 5.1 기본 파이프를 쓰지 않는다. UTF-8 파일을 source R --row 행번호 --file R/source.txt 및 search R 검색키 결과 --file R/result.txt 로 읽는다. 깨짐·HTTP 오류는 미확인 사유로 남긴다. 원문에 없음도 reason을 적는다.
 정기판은 기존 독립 검토 대화에서 편집 전 표본 판정을 받는다. 판정이 없으면 미평가로 보존하고 마감까지 기다리지 않는다. 별도 승인 수동 종합판은 docs/AUDIT.md의 manual-preview 경로만 사용하며 정기 5회에 산입하지 않는다.
+
+
+정기판 coverage_tasks는 미확인 구간의 재검토 지시다. github·geeknews 검색은 `python -B -X utf8 -m src.audit search R coverage:github 0건 --file 결과.txt`처럼 출처별 키로 search.jsonl에 기록한다. 검색을 못 했으면 카드 searches에 미확인으로 남기고 전문에 검색 확인을 쓰지 않는다. 원문 열람은 `python -B -X utf8 -m src.audit source R --row 행번호 --file 원문.txt`로 기록한다. 이전 공백은 coverage_tasks의 이전 공백에서 확인한다.
+- github는 정기판에서 공식 Link의 after 커서만 사용한다. 최대 5페이지, 기존 공통 마감 내에서 갱신 시각이 하한보다 오래될 때까지 확인한다. 반복·중단 시 확보분을 보존하고 GitHub Advisory Database에서 빈 구간을 검색한다. 갱신일과 최초 공개·수정판 날짜를 구분한다.
+- geeknews는 Atom 목록의 가장 오래된 시각부터 검토 하한까지 https://news.hada.io/new 최신글과 site:news.hada.io/topic 검색으로 대조한다. 목록 길이는 고정으로 가정하지 않는다. 차단 시 중단하고 상대 시각만으로 기간을 확정하지 않는다.
+- github-trending 일간·주간은 관측 시각만 기록한다. 직전 보류 목록도 공식 Releases의 published_at 또는 변경 공지와 대조한다. 출시·변경 근거 없으면 보류한다. 순위로 기간을 확정하지 않는다.
+- 출처별로 확인한 구간·검색 결과와 남은 공백을 수집 현황에 쓴다. 검색만으로 피드 상태를 바꾸지 않는다. 정기판 github·geeknews는 정상 응답이나 범위 불명이어도 피드 하한을 2시간만 겹친다. 7일이 지난 공백만 닫고 최근 실패 구간은 계속 표시한다. 미확인 구간은 coverage_gaps에 별도로 보존하고 다음 완료 회차의 이전 공백으로 표시한다. 부분·실패는 기존 복구 기준을 따르며 최대 7일이다. 기존 사건은 실질 변경이 있을 때만 후속으로 다룬다.
