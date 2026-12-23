@@ -73,7 +73,7 @@ def validate(card, text, window, now):
         if (re.findall(r"\d{4}-\d{2}-\d{2}", title) != [end.strftime("%Y-%m-%d")]
                 or re.findall(r"\d{2}:\d{2}", title) != [end.strftime("%H:%M")]
                 or ("오전" in title and end.hour >= 12) or ("오후" in title and end.hour < 12)
-                or not description.startswith(period + " ")):
+                or not description.startswith((period + ", ", period + " "))):
             raise ValueError("scheduled period mismatch")
     data = card.get("collection", {})
     rows = data.get("sources", {})
@@ -107,9 +107,9 @@ def validate(card, text, window, now):
             raise ValueError("invalid coverage metadata")
         if unknown:
             label = "날짜 없음" if undated else "범위 미확인"
-            prefix = f"- {label} · {key} · "
+            prefix = f"- {label}, {key}, "
             entries = [line[len(prefix):] for line in footer.splitlines() if line.startswith(prefix)]
-            if len(entries) != 1 or not re.fullmatch(r"(검색 확인|미확인|제한|실패) · \S.+", entries[0].strip()):
+            if len(entries) != 1 or not re.fullmatch(r"(검색 확인|미확인|제한|실패), \S.+", entries[0].strip()):
                 raise ValueError("missing coverage explanation")
             if key in ("github", "geeknews") and entries[0].startswith("검색 확인"):
                 search = card.get("searches", {}).get("coverage:" + key)
@@ -176,7 +176,7 @@ def stage(db, event, data, report=b""):
         lines = canonical(report.decode("utf-8-sig")).rpartition("## 수집 상태")[2].splitlines()
         for key, values in data.get("coverage", {}).items():
             label = "날짜 없음" if key in ("github-trending", WEEKLY) else "범위 미확인"
-            note = next((line for line in lines if line.startswith(f"- {label} · {key} · ")), None)
+            note = next((line for line in lines if line.startswith(f"- {label}, {key}, ")), None)
             db.execute("INSERT INTO source_coverage VALUES (?,?,?,?,?,?,?)", (event, key, *values, note))
         db.executemany("INSERT INTO daily_reviews VALUES (?,?,NULL)",
                        [(event, key) for key in data.get("reviews", [])])

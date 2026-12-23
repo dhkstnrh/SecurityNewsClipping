@@ -65,3 +65,5 @@ Use UTF-8 files with `--file` for sources and search results in Windows PowerShe
 
 
 Daily scans follow GitHub advisory cursors for up to five pages. Editors cross-check short GeekNews feeds against new posts and search results; a direct request to the new-post page returned HTTP 403. Editors verify release dates separately from Trending observations. [Coverage checks](docs/AUDIT.md)
+
+KISA detail failures enter individual review. [Editorial checks](docs/AUDIT.md) cover prior alert recaps, important patch decisions, contents for ten or more stories and per-advisory source records.

@@ -84,11 +84,12 @@ def discovery_tasks(start, end):
 def edition(card, report, start, now):
     """Reconcile an independent shortlist with reader-visible stories, never card fields."""
     from src.editorial import LINK
+    from src.mobile import metadata
     plan = card.get("edition_plan")
     if not isinstance(plan, dict) or set(plan) != set(DESKS):
         raise ValueError("missing P1-P4 inventory")
     articles = [i for i in card["events"] if i.get("mode") != "digest"]
-    body, marker, footer = report.replace("\r\n", "\n").partition("\n**📡 수집 현황**\n")
+    body, marker, footer = metadata(report).replace("\r\n", "\n").partition("\n**📡 수집 현황**\n")
     sections = re.split(r"(?m)^#### \d+\. ", body)[1:]
     check(marker and len(sections) == len(articles))
     expected = {}
@@ -122,11 +123,11 @@ def edition(card, report, start, now):
             expected[key] = (tier, phrase(row["title"], 240), phrase(row["url"], 1024))
         n = len(group["eligible"])
         stats[tier] = [n, 0]
-        status = " · ".join(states)
+        status = ", ".join(states)
         if not n:
-            status += " · " + ("적격 없음" if all(s.endswith(" 확인") for s in states) else "판단 제한")
-        line = f"- {tier} · 적격 {n} · 수록 {n} · {status}"
-        actual = [x for x in footer.splitlines() if x.startswith(f"- {tier} · ")]
+            status += ", " + ("적격 없음" if all(s.endswith(" 확인") for s in states) else "판단 제한")
+        line = f"- {tier}, 적격 {n}, 수록 {n}, {status}"
+        actual = [x for x in footer.splitlines() if x.startswith(f"- {tier}, ")]
         if actual != [line]:
             raise ValueError("expected coverage line " + line)
     keys = {item["event"].lower() for item in articles}
@@ -170,7 +171,7 @@ def scheduled(card, now, daily, report=None):
                 from src.mobile import canonical
                 footer = canonical(report).rpartition("## 수집 상태")[2]
                 matching = [line for line in footer.splitlines() if line.startswith(
-                    f"- {name} · {row['result']} · ")]
+                    f"- {name}, {row['result']}, ")]
                 check(len(matching) == 1 and (not row["url"] or row["url"] in matching[0]))
         data["searches"] = dict(searches)
         if report is not None:
@@ -195,8 +196,10 @@ def scheduled(card, now, daily, report=None):
             review(row, now, start)
             check(len(row["reason"].strip()) >= 10)
             if row["decision"] == "제외":
-                check(row["reason"].startswith(("중복 · ", "무관 · ")))
-                if row["reason"].startswith("중복 · "):
+                if row["prior"] in ("없음", "미확인"):
+                    check(not re.search(r"회차 이전|기간 외|악용 미확인|악용 여부 미확인", row["reason"]))
+                check(row["reason"].startswith(("중복, ", "무관, ", "중복 · ", "무관 · ")))
+                if row["reason"].startswith(("중복, ", "중복 · ")):
                     check(row["prior"] not in ("없음", "미확인"))
             if row["decision"] == "채택":
                 check(any(row["url"] in [url for _, url in links(item)] for item in card["events"]

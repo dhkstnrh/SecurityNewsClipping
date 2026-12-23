@@ -111,6 +111,21 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             review.scheduled(self.card, self.now, True)
 
+    def test_kisa_non_patch_and_high_exclusion_return(self):
+        from daily_feeds import patch_reviews
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "state.db"
+            item = dict(source="kisa", title="긴급 점검 공지", url="https://example.org/notice")
+            tasks = patch_reviews(path, self.now, [item])
+            key, = tasks
+            with sqlite3.connect(path) as db:
+                review.persist(db, "daily:2026-12-11:1300",
+                               {key: dict(notice=tasks[key], prior="없음", decision="제외",
+                                          grade="High", reason="무관, 제품 적용 범위 추가 확인")})
+            db.close()
+            self.assertEqual(patch_reviews(path, self.now+timedelta(days=1), []), tasks)
+
     def test_runtime_queue_dedup_hold_and_release(self):
         from daily_feeds import patch_reviews
         import tempfile
@@ -138,7 +153,7 @@ class ReviewTests(unittest.TestCase):
                                 reason="실제 악용 여부를 아직 확인할 수 없음")
                 with self.assertRaises(ValueError):
                     review.scheduled(self.card, self.now, True)
-                decision.update(reason="중복 · 동일 릴리스와 수정 버전을 이전 회차에 안내")
+                decision.update(reason="중복, 동일 릴리스와 수정 버전을 이전 회차에 안내")
                 with self.assertRaises(ValueError):
                     review.scheduled(self.card, self.now, True)
                 decision.update(prior="daily:2026-12-11:0730 동일 공식 공지")
@@ -213,7 +228,7 @@ class ReviewTests(unittest.TestCase):
         head, rest = self.report.split("#### 1.")
         issue, tail = rest.split("## 지난 7일 종합")
         report = head.replace("1건", "4건") + "\n---\n\n".join(
-            ("**주요 단신 · 패치**\n\n" if i == 4 else "") + f"#### {i}." + issue
+            ("**주요 단신, 패치**\n\n" if i == 4 else "") + f"#### {i}." + issue
             for i in range(1, 5)) + "## 지난 7일 종합" + tail
         mobile.readable(report)
         mobile.validate_mobile_report(self.card, report)
@@ -236,7 +251,7 @@ class ReviewTests(unittest.TestCase):
             try:
                 review.persist(db, "daily:2026-12-11:1300",
                                {key: dict(notice=tasks[key], prior="없음", decision="제외",
-                                          reason="범위외 · 이전 발표로 제외")})
+                                          reason="범위외, 이전 발표로 제외")})
                 db.commit()
                 self.assertEqual(patch_reviews(path, self.now + timedelta(days=1), []), tasks)
                 self.assertFalse(patch_reviews(path, self.now + timedelta(days=7), []))
@@ -290,8 +305,8 @@ class ReviewTests(unittest.TestCase):
                        at=None if state == "미수집" else self.now.isoformat())
             with self.assertRaises(ValueError):
                 review.edition(self.card, self.report, start, self.now)
-            report = self.report.replace("P2 · 적격 0 · 수록 0 · 국내 확인 · 해외 확인 · 적격 없음",
-                                         f"P2 · 적격 0 · 수록 0 · 국내 확인 · 해외 {state} · 판단 제한")
+            report = self.report.replace("P2, 적격 0, 수록 0, 국내 확인, 해외 확인, 적격 없음",
+                                         f"P2, 적격 0, 수록 0, 국내 확인, 해외 {state}, 판단 제한")
             review.edition(self.card, report, start, self.now)
 
     def test_claim_rollback_and_retry(self):

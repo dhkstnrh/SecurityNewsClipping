@@ -56,6 +56,18 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(stats, {"partial": 1, "limit": "rows"})
         self.assertEqual(list(collector.limited_rows([1], stats, monotonic() - 1)), [])
 
+    def test_oversize_detail_is_reviewed_once(self):
+        body = self.board_rows("kisa", [(1, "제품 보안 업데이트 권고", self.now.date().isoformat())])
+        stats = {"parsed": 0, "latest": None}
+        with patch.object(collector, "download", side_effect=ValueError("feed exceeds limit")) as get:
+            rows = list(collector.parse_board("kisa", body, self.now, stats, monotonic()+4))
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual(rows[0]["detail_error"], "bytes")
+        with contextlib.closing(collector.connect(self.state)) as db:
+            collector.collect(db, [rows], self.now)
+            collector.collect(db, [rows], self.now)
+            self.assertEqual(db.execute("select count(*) from candidates").fetchone()[0], 1)
+
     def test_original_403_is_not_retried(self):
         original = "https://example.org/advisories/item"
         with patch.object(collector, "download", side_effect=HTTPError(original, 403, "", {}, None)) as get:
@@ -179,12 +191,13 @@ class CollectorTest(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()) as errors:
                 items = list(collector.parse_board("kisa", body, self.now, stats))
         self.assertEqual(request.call_count, 4)
-        self.assertEqual(stats["partial"], 1)
+        self.assertFalse(stats.get("partial"))
+        self.assertEqual(stats["detail_failures"], {"2": "TimeoutError"})
         self.assertIn("kisa advisory: TimeoutError", errors.getvalue())
         self.assertNotIn("nttId", errors.getvalue())
         self.assertEqual(stats["parsed"], 6)
         self.assertEqual(stats["latest"]["title"], "제품 보안 업데이트 권고")
-        self.assertEqual([item["source_id"] for item in items], ["1", "3"])
+        self.assertEqual([item["source_id"] for item in items], ["1", "2", "3"])
         self.assertEqual(items[0]["cves"], ["CVE-2026-9001"])
 
     def test_pipc_title_filter_date_only_lookback_and_deduplication(self):

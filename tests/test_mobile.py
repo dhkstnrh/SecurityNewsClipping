@@ -5,6 +5,7 @@ from contextlib import closing
 from copy import deepcopy
 from datetime import date
 from pathlib import Path
+from unittest.mock import patch
 
 import urgent_discord as discord
 from src.editorial import EventConflict, manifest, reserve, verify_status
@@ -19,6 +20,17 @@ class MobileTests(unittest.TestCase):
         self.report = (EXAMPLES / "report.md").read_bytes()
         self.item = self.card["events"][0]
         self.field = self.card["fields"][0]
+
+    def test_evidence_floor_and_old_receipt(self):
+        for row in self.item["importance"].values():
+            row["level"] = "unknown"
+        self.item["identity"] = {"cvss": "9.0"}
+        self.assertEqual(priority(self.item), 1)
+        self.assertEqual(priority(self.item, historical=True), 0)
+        self.item["identity"]["cvss"] = "8.9"
+        self.assertEqual(priority(self.item), 0)
+        self.item["summary"] += " 표적 공격 의심"
+        self.assertEqual(priority(self.item), 1)
 
     def test_readability_and_receipt_versions(self):
         old = discord.briefing_payload(self.card, self.report, previous=True)["embeds"][0]
@@ -35,6 +47,43 @@ class MobileTests(unittest.TestCase):
         self.field["name"] = "🔴 제목"
         with self.assertRaises(ValueError):
             self.embed()
+
+    def test_new_punctuation_preserves_original_names_and_old_receipts(self):
+        self.field['name'] = '원문 이름 A·B'
+        self.field['value'] = self.field['value'].replace('예시 기관', '원문 회사 A·B')
+        current = self.embed()
+        self.assertIn('A·B', current['fields'][0]['name'])
+        self.assertIn('국내, 사고, Medium, 신규', current['fields'][0]['name'])
+        self.assertNotIn(' · ', current['description'])
+        self.assertIn('A·B', current['fields'][0]['value'])
+        for options in ({'legacy': True}, {'previous': True}, {'old_punctuation': True}):
+            historical = discord.briefing_payload(self.card, self.report, **options)['embeds'][0]
+            self.assertIn(' · ', historical['fields'][0]['name'])
+
+    def test_old_icon_card_recovery_is_get_only(self):
+        import io
+        from contextlib import redirect_stdout
+        day = date(2026, 12, 11)
+        ids = ['123456789012345678', '123456789012345679']
+        old_card = deepcopy(self.card)
+        old_card['description'] = old_card['description'].replace(', ', ' · ')
+        old_report = self.report.decode().replace(', ', ' · ').encode()
+        payload = discord.briefing_payload(old_card, old_report, strict=True, old_punctuation=True)
+        common = {'channel_id': discord.CHANNEL, 'webhook_id': 'mock-hook',
+                  'timestamp': '2026-12-11T14:00:00+09:00', 'content': ''}
+        messages = [{'id': 'mock-hook', 'channel_id': discord.CHANNEL},
+                    {**common, 'id': ids[0], 'embeds': payload['embeds']},
+                    {**common, 'id': ids[1], 'attachments': [{
+                        'filename': 'security-brief-2026-12-11-1300.md', 'size': len(old_report),
+                        'url': 'https://cdn.discordapp.com/attachments/mock/report.md'}]}]
+        with closing(sqlite3.connect(':memory:')) as db, redirect_stdout(io.StringIO()), patch.object(
+                discord, 'webhook', return_value='https://example.org/mock'), patch.object(
+                discord, 'discord', side_effect=messages) as transport, patch.object(
+                discord, 'download', return_value=(200, old_report)):
+            db.execute(discord.DELIVERY_SCHEMA)
+            discord.recover_brief(db, day, '1300', old_card, old_report, ids)
+            self.assertEqual(db.execute('SELECT count(*) FROM deliveries').fetchone()[0], 2)
+            self.assertTrue(all(len(call.args) == 1 for call in transport.call_args_list))
 
     def test_mobile_structure(self):
         text = self.report.decode().replace("\r\n", "\n")
@@ -57,12 +106,12 @@ class MobileTests(unittest.TestCase):
         second["immediate_action"] = "즉시 권한 회수 " + second["changes"][0]["source"]
         self.card["events"].append(second)
         self.card["fields"].append(dict(self.field, event=second["event"], name="설비 점검"))
-        self.card["description"] = "07:30~13:00 KST · 국내 1건 · 해외 1건\n📌 핵심 2건"
+        self.card["description"] = "07:30~13:00 KST, 국내 1건, 해외 1건\n📌 핵심 2건"
         embed = self.embed()
         self.assertEqual(embed["color"], LEVELS[3][1])
-        self.assertIn("Medium · 신규", embed["fields"][0]["name"])
-        self.assertIn("Critical 즉시대응 · 업데이트", embed["fields"][1]["name"])
-        self.assertIn("해외 · OT", embed["fields"][1]["name"])
+        self.assertIn("Medium, 신규", embed["fields"][0]["name"])
+        self.assertIn("Critical 즉시대응, 업데이트", embed["fields"][1]["name"])
+        self.assertIn("해외, OT", embed["fields"][1]["name"])
         self.assertFalse(any(field["inline"] for field in embed["fields"]))
 
     def test_unknown_and_unsubstantiated_immediate_action(self):
@@ -104,7 +153,7 @@ class MobileTests(unittest.TestCase):
             self.card["events"].append(dict(self.item, event=key))
             if index < 3:
                 self.card["fields"].append(dict(self.field, event=key))
-        self.card["description"] = "07:30~13:00 KST · 국내 4건 · 해외 0건\\n📌 핵심 3건"
+        self.card["description"] = "07:30~13:00 KST, 국내 4건, 해외 0건\\n📌 핵심 3건"
         self.assertEqual(len(self.embed()["fields"]), 3)
         self.card["events"][0]["topic"] = "it"
         with self.assertRaisesRegex(ValueError, "security highlights"):
@@ -116,7 +165,7 @@ class MobileTests(unittest.TestCase):
         text = self.report.decode().replace("\r\n", "\n")
         head, rest = text.split("## 국내 (1건)")
         issue, tail = rest.split("#### 1.")[1].split("## 지난 7일 종합")
-        report = head.replace("국내 1건", "국내 3건") + "## 주요 IT 동향 (3건)\n\n### 국내 · 동향 (3건)\n\n"
+        report = head.replace("국내 1건", "국내 3건") + "## 주요 IT 동향 (3건)\n\n### 국내, 동향 (3건)\n\n"
         report += "\n---\n\n".join(f"#### {i}." + issue.replace("개요", "개요와 사용자 영향")
                                     for i in range(1, 4)) + "## 지난 7일 종합" + tail
         validate_mobile_report(self.card, report)

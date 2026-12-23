@@ -286,7 +286,7 @@ def briefing_today():
     return datetime.now(KST).date()
 
 
-def briefing_payload(card, report, *, strict=False, legacy=False, previous=False):
+def briefing_payload(card, report, *, strict=False, legacy=False, previous=False, old_punctuation=False, historical=False):
     if not isinstance(card.get("fields", []), list):
         raise ValueError("invalid briefing fields")
     card = {**card, "title": card["title"].strip(), "description": card["description"].strip(),
@@ -296,7 +296,7 @@ def briefing_payload(card, report, *, strict=False, legacy=False, previous=False
         raise ValueError("unknown layout")
     color = None
     if card.get("layout") == "mobile":
-        card, color = render(card, legacy=legacy, previous=previous)
+        card, color = render(card, legacy=legacy, previous=previous, old_punctuation=old_punctuation, historical=historical)
     fields = card.get("fields", [])
     if not isinstance(fields, list) or len(fields) > 3:
         raise ValueError("invalid briefing fields")
@@ -587,7 +587,14 @@ def recover_brief(db, day, slot, card, report, ids):
         body = previous_body
     else:
         body = briefing_payload(card, report, strict=True)
-    verify_receipt(card_receipt, {"content": card_receipt.get("content"), "embeds": body["embeds"]})
+        old_body = briefing_payload(card, report, strict=True, old_punctuation=True)
+        if card_receipt.get("embeds") == old_body["embeds"]:
+            body = old_body
+    try:
+        verify_receipt(card_receipt, {"content": card_receipt.get("content"), "embeds": body["embeds"]})
+    except ValueError:
+        original = briefing_payload(card, report, strict=True, historical=True)
+        verify_receipt(card_receipt, {"content": card_receipt.get("content"), "embeds": original["embeds"]})
     filename = f"security-brief-{day.isoformat()}-{slot}.md"
     verify_receipt(report_receipt, {"content": report_receipt.get("content"),
                                     "filename": filename, "size": len(report)})
@@ -860,9 +867,10 @@ def main(argv=None):
         if args.claim or args.candidate:
             readable_card(card)
             review.scheduled(card, datetime.now(KST), False)
-            from src.audit import mitigation
+            from src.audit import mitigation, check_advisory
             for item in card["events"]:
                 if "identity" in item:
+                    check_advisory(args.card.parent, item)
                     mitigation(item, card["fields"][0]["value"], {})
         entries = manifest(card, official=True)
         if (len(entries) != 1 or entries[0][:2] != (args.event.lower(), args.revision.lower())

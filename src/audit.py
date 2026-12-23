@@ -141,7 +141,7 @@ def evidence(body):
                       r"patched versions|data retention|availability)\s*[:\n])", body)
     best = [p for p in pieces if re.match(r"(?i)^[# \t]*(mitigation|workaround|완화책|임시 조치|해결 방법)", p)]
     other = [p for p in pieces if p not in best]
-    return "\n".join((best or ["완화책 절 없음 · 본문 직접 대조"]) + other[1:] + other[:1])
+    return "\n".join((best or ["완화책 절 없음, 본문 직접 대조"]) + other[1:] + other[:1])
 
 
 def strata(index, seed):
@@ -322,7 +322,7 @@ def compile_review(root, card):
         print("audit: at least half of candidates unread")
     if repeated >= 5:
         print("audit: repeated decision reason")
-    print(f"- 후보 판단 {len(index)-unread}/{len(index)} · 원문 확인 {original} · 제목 판단 {title_only} · 미열람 {unread}")
+    print(f"- 후보 판단 {len(index)-unread}/{len(index)}, 원문 확인 {original}, 제목 판단 {title_only}, 미열람 {unread}")
 
 
 def mitigation(item, section, previous):
@@ -353,12 +353,66 @@ def mitigation(item, section, previous):
         previous[item["event"]] = identity["product"], identity["patch"]
 
 
+def check_advisory(root, item):
+    url = item["identity"]["source"].split("](")[-1].rstrip(")")
+    path = root / "advisory.jsonl"
+    check(path.is_file() and item.get("mitigation", {}).get("opened") is True, "record advisory before publication")
+    with path.open(encoding="utf8") as stream:
+        for line in stream:
+            link, content, stamp = json.loads(line)
+            if link == digest(url) and re.fullmatch("[0-9a-f]{64}", content) and datetime.fromisoformat(stamp).tzinfo:
+                return
+    check(False, "missing advisory source record")
+
+
+def reader_checks(root, run, card, report):
+    from src.editorial import LINK
+    body = report.replace("\r\n", "\n").split("**📡 수집 현황**")[0]
+    sections = re.split(r"(?m)^#### \d+\. ", body)
+    intro = sections.pop(0)
+    if len(sections) >= 10:
+        toc = intro.partition("**목차**")[2].split("\n## ")[0]
+        for i, section in enumerate(sections, 1):
+            check(f"- {i}. {section.splitlines()[0]}" in toc.splitlines(), "incomplete contents")
+    check(not re.search(r"기술적 원인과 한계\**를 고려해 영향 버전과 패치를 대조|(?m:^- \*\*(?:첫|회사는|일부|국내|해외|\d+월|은|는|이|가)\*\*)", body),
+          "replace filler or empty emphasis")
+    if run.get("cutoff") and not run.get("collection", {}).get("manual"):
+        when = datetime.fromisoformat(run["cutoff"])
+        special = ((when.weekday(), when.hour) in {(4, 13), (0, 7)})
+        if special:
+            check("선정 기준" in body and "추적 과제" in body, "explain roundup selection and follow-up")
+    for alert in run.get("alert_recap", []):
+        urls = [url for _, url in LINK.findall(alert["summary"])]
+        check(any(url in body for url in urls) or
+              (alert["kev"] and alert["event"].upper() in body.upper()), "missing alert recap")
+    for item, section in zip((e for e in card["events"] if e.get("mode") != "digest"), sections):
+        check(len(section.splitlines()) >= 2, "missing article date")
+        title, date = section.splitlines()[:2]
+        if item["region"] == "국내" and item["category"] == "사고":
+            check("공식" in date or "보도" in date, "identify domestic source")
+        for row in item["importance"].values():
+            if row["level"] != "unknown":
+                reason = LINK.sub("", row["reason"]).strip()
+                check(len(reason) >= 8 and reason.rstrip(".") != title.rstrip("."), "explain priority")
+        if "identity" in item:
+            check_advisory(root, item)
+
+
 def verify(root, card, report):
     import copy
+    from src.mobile import metadata
     rebuilt = copy.deepcopy(card)
     compile_review(root, rebuilt)
     check(card == rebuilt, "modified decisions or timestamps")
-    check(card["collection"]["audit"] == read(root / "run.json")["collection"]["audit"], "wrong slot")
+    run = read(root / "run.json")
+    check(card["collection"]["audit"] == run["collection"]["audit"], "wrong slot")
+    if "alert_recap" in run or run.get("collection", {}).get("manual"):
+        reader_checks(root, run, card, report)
+        check(card["collection"]["patch_reviews"] == run["collection"]["patch_reviews"], "patch inventory changed")
+        tracked = {notice["url"] for notice in card["collection"]["patch_reviews"].values()}
+        check(all(row["url"] in tracked for row in read(root / "index.json").values()
+                  if row["source"] == "kisa" and row.get("url") and row["window"] not in ("recheck", "daily_review")),
+              "missing KISA decision")
     inventory = {row["url"]: row["event"].lower() for group in card["edition_plan"].values()
                  for row in group["eligible"]}
     decisions = read(root / "decisions.json")
@@ -370,7 +424,7 @@ def verify(root, card, report):
                 for x in g["eligible"] if x["url"] == row["url"]}, "source decision")
     q = card["collection"]["quality"]
     done, total = q["decisions"]
-    check(f"- 후보 판단 {done}/{total} · 원문 확인 {q['original']} · 제목 판단 {q['title_only']} · 미열람 {q['unread']}" in report.split("**📡 수집 현황**")[-1].splitlines(),
+    check(f"- 후보 판단 {done}/{total}, 원문 확인 {q['original']}, 제목 판단 {q['title_only']}, 미열람 {q['unread']}" in metadata(report).split("**📡 수집 현황**")[-1].splitlines(),
           "missing processing footer")
     sections = re.split(r"(?m)^#### \d+\. ", report)[1:]
     tables = {}
@@ -413,7 +467,7 @@ def five(paths):
     check(sum(t.weekday() == 4 and t.hour == 13 or t.weekday() == 0 and t.hour == 7 for t in times) == 2,
           "three regular slots")
     if any(e["included"] is None or e["explained"] is None for e in entries):
-        print("독립 평가 미완료 · 미측정 회차 포함")
+        print("독립 평가 미완료, 미측정 회차 포함")
     return [dict({k: row[k] for k in ("cutoff", "included", "explained", "missing", "unread", "limit")},
                  status="미평가" if row["included"] is None or row["explained"] is None else "평가")
             for row in entries]
@@ -423,6 +477,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["freeze", "titles", "source", "search", "sample", "evaluate", "five"])
     parser.add_argument("--file", type=Path, help="UTF-8 source or search response")
+    parser.add_argument("--advisory", help="Public official advisory URL for the supplied text")
     parser.add_argument("--row", help="Candidate row to record as opened")
     parser.add_argument("--offset", type=int, help="Character position for continuing a source")
     parser.add_argument("root", type=Path)
@@ -430,7 +485,7 @@ def main():
     opt = parser.parse_args()
     root, args = opt.root, opt.args
     if opt.action != "source":
-        check(opt.row is None and opt.offset is None, "source options")
+        check(opt.row is None and opt.offset is None and opt.advisory is None, "source options")
     if opt.action == "freeze":
         freeze(root, read(Path(args[0])))
     elif opt.action == "titles":
@@ -451,7 +506,11 @@ def main():
             raise AuditError("audit: source unavailable")
         if opt.action == "search":
             record_search(root, args[0], args[1], body)
-        elif opt.row is not None:
+        if opt.advisory:
+            check(public(opt.advisory), "public advisory required")
+            with (root / "advisory.jsonl").open("a", encoding="utf8") as stream:
+                stream.write(json.dumps([digest(opt.advisory), digest(body), datetime.now(UTC).isoformat()]) + "\n")
+        if opt.row is not None:
             with (root / "source.jsonl").open("a", encoding="utf8") as stream:
                 stream.write(json.dumps([opt.row, digest(body), datetime.now(UTC).isoformat()]) + "\n")
         content = evidence(body) if opt.action == "source" else body
@@ -460,7 +519,7 @@ def main():
         if len(content) > offset+4000:
             row = " --row " + opt.row if opt.row is not None else ""
             file = " --file " + json.dumps(str(opt.file), ensure_ascii=False) if opt.file else ""
-            print(f"잘림 · python -B -X utf8 -m src.audit source {json.dumps(str(root), ensure_ascii=False)}{row} --offset {offset+4000}{file}")
+            print(f"잘림, python -B -X utf8 -m src.audit source {json.dumps(str(root), ensure_ascii=False)}{row} --offset {offset+4000}{file}")
     elif opt.action == "sample":
         print(strata(read(root / "index.json"), read(root / "sample.json")["audit"]))
     elif opt.action == "evaluate":

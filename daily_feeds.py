@@ -131,17 +131,35 @@ def patch_reviews(path, cutoff, articles):
                         continue
                     tasks.pop(key, None)
                     unseen = (prior["decision"] == "제외" and prior.get("prior") in ("없음", "미확인")
-                              and prior.get("reason", "").startswith(("범위외 · ", "대체 · ")))
+                              and (prior.get("grade") in ("High", "Critical") or
+                                   prior.get("reason", "").startswith(("범위외, ", "대체, ", "범위외 · ", "대체 · "))))
                     if (unseen or prior["decision"] == "보류") and datetime.fromisoformat(
                             prior["notice"]["first"]) > cutoff - BACKFILL:
                         tasks[key] = prior["notice"]
     for item in articles:
         url = item["url"]
-        if item["source"] in ("php", "nodejs", "project-zero", "xint", "theori") or (item["source"] in ("kisa", "asec") and
+        if item["source"] in ("kisa", "php", "nodejs", "project-zero", "xint", "theori") or (item["source"] == "asec" and
                 re.search(r"보안\s*업데이트|보안\s*패치", item["title"])):
             key = key_for(url)
             tasks.setdefault(key, {"title": item["title"], "url": url, "first": cutoff.isoformat()})
     return tasks
+
+
+def alert_recap(path, start, end):
+    """Read verified alerts only. Never create a second delivery or editorial event."""
+    if not path.is_file():
+        return []
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        if not {"deliveries", "editorial_events"} <= {x[0] for x in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}:
+            return []
+        return [dict(event=event, at=at, summary=summary, kev=revision.startswith("kev-"))
+                for event, revision, at, summary in db.execute("""
+                    SELECT e.event,d.revision,d.at,e.summary FROM deliveries d JOIN editorial_events e
+                    ON e.delivery=d.event AND e.step=d.revision
+                    WHERE d.status='sent' AND d.message_id IS NOT NULL AND d.event NOT LIKE 'daily:%'
+                    AND julianday(d.at)>julianday(?) AND julianday(d.at)<=julianday(?) ORDER BY d.at""",
+                    (start.isoformat(), end.isoformat()))]
 
 
 def coverage_tasks(sources, end, gaps=None):
@@ -155,7 +173,7 @@ def coverage_tasks(sources, end, gaps=None):
         if key == "geeknews":
             action = "https://news.hada.io/new 최신글과 site:news.hada.io/topic 검색 대조. 상대시간은 원문 확인, 차단 시 중단"
         elif key == "github":
-            action = "https://github.com/advisories 검색에서 업데이트 시각과 최초 발표·패치 구분"
+            action = "https://github.com/advisories 검색에서 업데이트 시각과 최초 발표, 패치 구분"
         else:
             action = "순위 관측만 가능. 직전 목록과 함께 공식 Releases published_at 또는 변경 공지에서 변경 시각 확인"
         tasks[key] = dict(start=row["review_from"], end=end.isoformat(), oldest=row["oldest"],
@@ -267,7 +285,10 @@ def collect(path, day, slot, now, *, weekly=False, pages=False):
     data = result["collection"]
     if slot == "manual":
         data["manual"] = True
-    data["patch_reviews"] = patch_reviews(path, cutoff, articles)
+    if slot != "manual":
+        result["alert_recap"] = alert_recap(path, start, cutoff)
+    data["patch_reviews"] = patch_reviews(path, cutoff, articles +
+                                          [row for row in review[:500] if row.get("source") == "kisa"])
     data["coverage"] = {key: [row["coverage_unknown"], row["oldest"], row["review_from"], row["row_warning"]]
                         for key, row in sources.items()}
     data["counts"] = {key: [row["parsed"], row["duplicates"], row["selected"], row["latest"]]

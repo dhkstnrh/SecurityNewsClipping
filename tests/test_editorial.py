@@ -64,6 +64,9 @@ class EditorialTest(unittest.TestCase):
             path = Path(directory) / "blank.sqlite3"
             for output, expected in (
                 ("URGENT_RESULT deferred", "deferred"),
+                ("URGENT_RESULT deferred  \n\n원문 확인 보류", "deferred"),
+                ("URGENT_RESULT sent\n\n요약", "completion_unverified"),
+                ("URGENT_RESULT quiet\n\nDISCORD_RECEIPT incident v1", "completion_unverified"),
                 ("URGENT_RESULT sent", "completion_unverified"),
                 ("URGENT_RESULT sent_deferred\nDISCORD_RECEIPT incident v1", "ledger_missing"),
                 ("URGENT_RESULT partial_failure", "partial_failure"),

@@ -13,6 +13,7 @@ def scheduled_fixture(root, card, report):
     c = audit.read(card)
     stamp = c["collection"]["cutoff"]
     run = dict(c["collection"], collection=c["collection"])
+    run["alert_recap"] = []
     audit.begin(root, run, root / "absent.db")
     audit.save(root / "run.json", run)
     audit.freeze(root, audit.read(card.parent / "audit.json")["sample"])
@@ -28,7 +29,7 @@ def scheduled_fixture(root, card, report):
                 print(json.dumps([tier+area, "관련", group[area]["at"], "fixture"]), file=out)
     audit.compile_review(root, c)
     audit.save(root / "card.json", c)
-    text = report.read_text(encoding="utf8") + "\n- 후보 판단 0/0 · 원문 확인 0 · 제목 판단 0 · 미열람 0\n"
+    text = report.read_text(encoding="utf8") + "\n- 후보 판단 0/0, 원문 확인 0, 제목 판단 0, 미열람 0\n"
     (root / "report.md").write_text(text, encoding="utf8")
     return root / "card.json", root / "report.md"
 
@@ -47,6 +48,43 @@ class Audit(unittest.TestCase):
         url = "https://www.boannews.com/news/articleView.html" + q
         return collector.make_item("boannews", url, "news", url, "개인정보 100만명 유출 해킹 사고",
                                    "", self.now-timedelta(hours=age), None, self.now)
+
+    def test_daily_alert_receipts_and_contents(self):
+        with self.db as db:
+            db.execute("CREATE TABLE editorial_events(delivery,step,event,summary)")
+            db.execute("CREATE TABLE IF NOT EXISTS deliveries(event,revision,status,at,message_id)")
+            for i, status in enumerate(("sent", "pending", "sent")):
+                event = "daily:test" if i == 2 else str(i)
+                db.execute("INSERT INTO deliveries VALUES (?,?,?,?,?)",
+                           (event,"a",status,self.now.isoformat(),"receipt"))
+                db.execute("INSERT INTO editorial_events VALUES (?,?,?,?)",
+                           (event,"a",event,"[official notice](https://example.org/a)"))
+        alerts = daily_feeds.alert_recap(self.state, self.now-timedelta(hours=1), self.now)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(daily_feeds.alert_recap(self.state, self.now, self.now+timedelta(hours=1)), [])
+        def validate(text):
+            audit.reader_checks(self.root, {"alert_recap":alerts}, {"events":[]}, text)
+        link = "[official notice](https://example.org/a)\n"
+        with self.assertRaises(audit.AuditError):
+            validate("missing")
+        titles = "".join(f"#### {i}. topic {i}\n" for i in range(1,11))
+        with self.assertRaises(audit.AuditError):
+            validate(link+titles)
+        validate(link+"**목차**\n"+titles.replace("#### ", "- ")+titles)
+        with self.assertRaises(audit.AuditError):
+            validate(link+"- **회사는** 조치했다")
+
+    def test_advisory_log_required(self):
+        url = "https://example.org/advisory"
+        item = dict(identity={"source":f"[official advisory]({url})"},
+                    mitigation={"opened":True},importance={},region="해외")
+        def validate():
+            audit.reader_checks(self.root, {}, {"events":[item]}, "#### 1. Title\n> date\n")
+        with self.assertRaises(audit.AuditError):
+            validate()
+        (self.root/"advisory.jsonl").write_text(json.dumps([audit.digest(url),audit.digest("notice"),
+                                                          self.now.isoformat()]),encoding="utf8")
+        validate()
 
     def test_numbers_and_patch(self):
         a, b = self.item("?idxno=1"), self.item("?idxno=2")
@@ -122,7 +160,7 @@ class Audit(unittest.TestCase):
             from src import editorial
             from datetime import timedelta
             window = editorial.briefing_window(self.state, datetime.fromisoformat(c["collection"]["cutoff"]).date(), "1300")
-            checkpoints.validate(c, report.read_text(encoding="utf8").replace("github · 실패", "github · 검색 확인"),
+            checkpoints.validate(c, report.read_text(encoding="utf8").replace("github, 실패", "github, 검색 확인"),
                                  window, datetime.fromisoformat(c["collection"]["cutoff"]) + timedelta(minutes=1))
 
     def test_repeated_decisions_are_title_only(self):

@@ -414,7 +414,7 @@ class Candidate(unittest.TestCase):
             items.append(entry)
             fields.append(dict(self.card["fields"][0], event=entry["event"]))
         self.card.update(events=items, fields=fields[:3],
-                         description="07:30~13:00 KST · 국내 4건 · 해외 0건\n📌 핵심 3건")
+                         description="07:30~13:00 KST, 국내 4건, 해외 0건\n📌 핵심 3건")
         self.assertEqual(mobile.render(self.card)[1], mobile.LEVELS[3][1])
         self.card["fields"].pop()
         with self.assertRaisesRegex(ValueError, "missing critical"):
@@ -460,7 +460,7 @@ class Candidate(unittest.TestCase):
     def test_unknown_coverage_requires_footer_and_persists(self):
         window = editorial.briefing_window(self.state, NOW.date(), "1300")
         checkpoints.validate(self.card, self.report, window, NOW + timedelta(minutes=1))
-        for key in ("범위 미확인 · securityweek", "날짜 없음 · github-trending"):
+        for key in ("범위 미확인, securityweek", "날짜 없음, github-trending"):
             with self.assertRaisesRegex(ValueError, "missing coverage"):
                 checkpoints.validate(self.card, self.report.replace(key, ""), window, NOW + timedelta(minutes=1))
         checkpoints.stage(self.db, SLOT, self.card["collection"], self.report.encode())
@@ -561,7 +561,7 @@ class Candidate(unittest.TestCase):
         self.assertNotIn("footer", current)
         self.assertNotIn("📌", current["description"])
         self.assertEqual(legacy["color"], current["color"])
-        self.assertIn("국내 · 사고 · Medium · 신규", current["fields"][0]["name"])
+        self.assertIn("국내, 사고, Medium, 신규", current["fields"][0]["name"])
 
     def test_duplicate_ambiguous_attempt_blocked(self):
         body = send.checked_card({"title": "fixture", "description": "same"})

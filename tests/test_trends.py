@@ -133,19 +133,19 @@ class DiscoveryTests(unittest.TestCase):
         card["fields"] = [dict(event=item["event"], name="가상 도구 버전 변경",
                                value="• 가상 도구의 지원 버전이 바뀌었다.\n• 사용자는 호환성을 확인한다.\n• " + link)]
         report = f"""# 가상 예시 KST
-07:30~13:00 KST · 국내 1건 · 해외 0건
+07:30~13:00 KST, 국내 1건, 해외 0건
 ## 📌 핵심
 지원 버전 변경
 ## 주요 IT 동향 (1건)
-### 🇰🇷 국내 · 📈 동향 (1건)
+### 🇰🇷 국내, 📈 동향 (1건)
 #### 1. 가상 도구
-> 2026-12-16 발표 · 🟡 Medium · 🆕 신규
+> 2026-12-16 발표, 🟡 Medium, 🆕 신규
 **🔍 개요** 지원 버전 변경
 **사용자 영향** 호환성 확인
 **🔗 원문**
 - {link}
 ## 수집 상태
-성공 13/13 · 실패 0 · 신선도 확인 · 범위 일간
+성공 13/13, 실패 0, 신선도 확인, 범위 일간
 """
         body, entries = discord.validated_brief(NOW.date(), "1300", card, report.encode())
         self.assertEqual(entries[0][6]["topic"], "it")

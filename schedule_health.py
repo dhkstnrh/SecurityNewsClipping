@@ -88,17 +88,23 @@ def slot_state(runs, slot, *, daily_state=None, urgent_state=None):
             content = str(captured.get("content") or "").strip()
             if captured.get("truncated"):
                 return "completion_unverified"
-            lines = content.splitlines()
+            lines = [line.rstrip() for line in content.splitlines()]
             result = None
             if lines and lines[0].startswith("URGENT_RESULT "):
                 result = URGENT_RESULTS.get(lines.pop(0).split(" ", 1)[1])
+                # Orca may append a prose summary after a blank line.
+                if "" in lines:
+                    boundary = lines.index("")
+                    if any(re.search(r"URGENT_RESULT|DISCORD_RECEIPT", s) for s in lines[boundary:]):
+                        return "completion_unverified"
+                    lines = lines[:boundary]
                 if result is None or (result[1] is not None and result[1] != bool(lines)):
                     return "completion_unverified"
                 if not lines:
                     return result[0]
             receipt_pattern = re.compile(r"DISCORD_RECEIPT ([\w.:-]{1,160}) ([\w.:-]{1,160})", re.ASCII)
             matches = [receipt_pattern.fullmatch(line) for line in lines]
-            if 0 < len(matches) <= 25 and all(matches) and len(set(lines)) == len(lines):
+            if matches and all(matches) and len(set(lines)) == len(lines):
                 states = set()
                 for match in matches:
                     event, revision = match.groups()

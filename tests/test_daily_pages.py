@@ -67,8 +67,8 @@ class DailyPagesTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_search_log(text.replace(outlet, "누락"))
         with self.assertRaises(ValueError):
-            validate_search_log(text.replace("지디넷코리아 · 제한", "지디넷코리아 · 확인"))
-        validate_search_log(text.replace("지디넷코리아 · 제한", "지디넷코리아 · 확인 · [기관 발표](https://example.org/release)"))
+            validate_search_log(text.replace("지디넷코리아, 제한", "지디넷코리아, 확인"))
+        validate_search_log(text.replace("지디넷코리아, 제한", "지디넷코리아, 확인, [기관 발표](https://example.org/release)"))
 
 
 class OfficialFeedRecovery(unittest.TestCase):

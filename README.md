@@ -4,7 +4,7 @@
 
 매회 국내외 P1 긴급 피해·악용, P2 주요 패치, P3 침해·연구, P4 정책·업계·IT를 별도 검색합니다. 원고 전 적격 목록과 실제 기사 제목·원문을 대조하며 미수집과 적격 없음도 구분합니다. 중요도는 순서와 분량에 반영합니다. 카드는 최대 3건입니다. 전문에는 주요 패치와 연구 단신도 담습니다. PHP·Node.js 공지의 적용 조건과 실제 악용 여부를 구분하고 보류는 7일 미만 다시 검토합니다.
 
-정기판은 기본 44곳과 공식 사이트 검색을 대조합니다. 카드에 확인된 제품·CVE·별칭을 남기고 고객사별 피해를 분리합니다. 중요 속보의 새 방어 분석은 1회만 허용합니다. [검색 기록과 속보 검토 파일](docs/EDITORIAL-GUIDE.md) · [공식 출처와 한계](docs/SOURCES.md)
+정기판은 기본 44곳과 공식 사이트 검색을 대조합니다. 카드에 확인된 제품·CVE·별칭을 남기고 고객사별 피해를 분리합니다. 중요 속보의 새 방어 분석은 1회만 허용합니다. [검색 기록과 속보 검토 파일](docs/EDITORIAL-GUIDE.md), [공식 출처와 한계](docs/SOURCES.md)
 
 
 [English](README.en.md)
@@ -47,7 +47,7 @@ python3 -m venv .venv
 매일 07:30과 13:00 KST에 한국어 정기판을 보내고, 긴급한 소식은 속보로 보낼 수 있습니다. [카드 예시](examples/card.json)와 [전문 예시](examples/report.md)를 확인하세요.
 
 > **1. 예시 기관 고객정보 노출**<br>
-> 국내 · 사고 · Medium · 신규<br>
+> 국내, 사고, Medium, 신규<br>
 > 고객 320명의 배송지와 연락처가 노출됐습니다.
 
 카드 다음 메시지에는 `Markdown 전문`과 파일만 표시합니다. 발송 식별자는 내부 장부에 보관합니다.
@@ -55,7 +55,7 @@ python3 -m venv .venv
 - [Discord 설정](docs/CONFIGURATION.md)에서 웹훅 URL과 채널 ID를 준비하세요.
 - [예약 설정](docs/AUTOMATION.md)에 따라 Orca CLI를 연결하고 Codex 로그인, 편집 스킬 설치, 전용 대화 지정을 마치세요.
 
-[정기판 검토 절차](docs/AUTOMATION.md#정기판-검토-절차) · [수집원](docs/SOURCES.md) · [편집 가이드](docs/EDITORIAL-GUIDE.md) · [구조](docs/ARCHITECTURE.md) · [보안 신고](SECURITY.md)
+[정기판 검토 절차](docs/AUTOMATION.md#정기판-검토-절차), [수집원](docs/SOURCES.md), [편집 가이드](docs/EDITORIAL-GUIDE.md), [구조](docs/ARCHITECTURE.md), [보안 신고](SECURITY.md)
 
 코드는 [MIT 라이선스](LICENSE)를 따릅니다. 기사와 피드에는 발행자의 이용 조건이 적용됩니다.
 
@@ -65,3 +65,5 @@ PowerShell 5.1은 한글 손상을 막기 위해 원문과 검색 결과를 UTF-
 
 
 정기판은 GitHub 권고를 커서로 최대 5쪽 조회합니다. GeekNews의 짧은 목록은 편집자가 최신글과 검색으로 보완합니다. 최신글 직접 요청은 HTTP 403으로 차단된 적이 있습니다. Trending 순위는 공식 출시일과 구분합니다. [범위 확인 절차](docs/AUDIT.md)
+
+KISA 본문 오류는 개별 검토로 넘깁니다. [원문 기록과 정기판 검증](docs/AUDIT.md)은 기발송 속보 요약, 중요 패치 판정, 10건 이상 목차와 취약점별 권고 열람을 확인합니다.

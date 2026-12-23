@@ -360,7 +360,7 @@ class KisaArticle(HTMLParser):
             self.parts.append(data)
 
 
-def kisa_advisory_text(url, deadline=None):
+def kisa_advisory_text(url, deadline=None, *, errors=None):
     failures = []
     for _ in range(2):
         try:
@@ -374,10 +374,15 @@ def kisa_advisory_text(url, deadline=None):
             return content
         except HTTPError as exc:
             failures.append(f"HTTP {exc.code}")
-            if exc.code == 403:
+            if exc.code in (401, 403, 404, 429):
                 break
-        except (OSError, ValueError) as exc:
+        except ValueError as exc:
+            failures.append("bytes" if str(exc) == "feed exceeds limit" else "invalid_body")
+            break
+        except OSError as exc:
             failures.append(type(exc).__name__)
+    if errors is not None:
+        errors[url] = failures[-1]
     print(f"kisa advisory: {'/'.join(failures)}", file=sys.stderr)
     return None
 
@@ -420,16 +425,17 @@ def parse_board(source, body, now, stats, deadline=None, *, daily=False):
             yield make_item(source, source_id, "official", url, title, "", published, None, now, daily=True)
         return
 
-    advisories = {}
+    advisories, errors = {}, {}
     if source == "kisa":
         urls = [url for url, title, published in board.rows.values()
                 if KISA_ADVISORY.search(title) and now - timedelta(days=7) < published <= now]
         if urls:
-            completed = bounded_map(urls[:MAX_DETAILS], lambda url: kisa_advisory_text(url, deadline) if deadline
-                                    else kisa_advisory_text(url), deadline or (monotonic() + 25), 8)
+            completed = bounded_map(urls[:MAX_DETAILS], lambda url: kisa_advisory_text(url, deadline, errors=errors), deadline or (monotonic() + 25), 8)
             advisories = {url: completed.get(url) for url in urls}
-    if stats is not None:
-        stats["partial"] = stats.get("partial", 0) + sum(value is None for value in advisories.values())
+    if stats is not None and advisories:
+        stats["detail_failures"] = {key: errors.get(url, "deadline_or_limit")
+                                    for key, (url, _, _) in rows
+                                    if url in advisories and not advisories[url]}
     for source_id, (url, title, published) in rows:
         details = advisories.get(url) or ""
         if source == "kisa":
@@ -439,10 +445,12 @@ def parse_board(source, body, now, stats, deadline=None, *, daily=False):
         else:
             selected = (PIPC_BREACH.search(title) and PIPC_RESPONSE.search(title)
                         and not PIPC_ADMIN.search(title))
-        if selected:
+        if selected or (url in advisories and not details):
             item = make_item(source, source_id, "official", url, title, details, published, None, now)
             if item and url in advisories:
                 item["detail_missing"] = not details
+                if not details:
+                    item["detail_error"] = errors.get(url, "deadline_or_limit")
             yield item
 
 
@@ -792,13 +800,13 @@ def collect(db, batches, now, telemetry=None):
                         "SELECT 1 FROM candidates WHERE identity = ?", (item["identity"],)
                     ).fetchone():
                         continue
+                received += 1
                 if item.get("detail_missing"):
                     prior = db.execute("SELECT content FROM candidates WHERE identity=? ORDER BY observed DESC LIMIT 1",
                                        (item["identity"],)).fetchone()
                     if prior and json.loads(prior[0]).get("title") == item["title"]:
                         duplicates += 1
                         continue
-                received += 1
                 inserted = db.execute(
                     "INSERT OR IGNORE INTO candidates (id, identity, observed, content, disposition) VALUES (?, ?, ?, ?, ?)",
                     (item["id"], item["identity"], item["observed"], json.dumps(item, ensure_ascii=False),
@@ -1001,7 +1009,10 @@ def main():
             failed = [source for source, batch in zip(FEEDS, batches) if batch is None]
             partial = [source for source, stats in telemetry.items() if stats.get("partial")]
             print(json.dumps({"reviewable": count, "pending": pending, "failed_sources": failed,
-                              "partial_sources": partial, "health_changes": changes}),
+                              "partial_sources": partial, "health_changes": changes,
+                              "detail_failures": telemetry.get("kisa", {}).get("detail_failures", {}),
+                              "causes": {k: v.get("error") or v.get("limit") or "partial_rows"
+                                         for k, v in telemetry.items() if k in failed or k in partial}}),
                   file=sys.stderr)
             if count:
                 return 0
