@@ -44,9 +44,9 @@ daily_prompt.txt의 공통 편집 및 검증 계약과 skills/daily-security-bri
 
 속보 기준은 유지한다. 등급과 적용 조건을 사실대로 기록한다. rejected 중 High, Critical은 정기판이 7일 내에 별도로 재검토한다. 속보를 재발송하지 않는다.
 
-취약점은 docs/AUDIT.md의 원문 표시, mitigation 계약을 지킨다. 권고 전문을 python -B -X utf8 -m src.audit source R --file R/source.txt 로 보내 끝까지 표시하고 조건, 완화 범위, 공식 링크를 사건마다 남긴다. 동일 제품, 수정 계열의 표만 공유한다. 보안뉴스 번호 유실이나 상충은 미확정으로 두고 추정하지 않는다.
+취약점은 docs/AUDIT.md의 원문 표시, mitigation 계약을 지킨다. 권고 전문을 python -B -X utf8 -m src.audit source R --advisory 공식URL --file R/source.txt 로 연다. 끝까지 표시하고 조건, 완화 범위, 공식 링크를 사건마다 남긴다. 동일 제품, 수정 계열의 표만 공유한다. 보안뉴스 번호 유실이나 상충은 미확정으로 두고 추정하지 않는다.
 
-PowerShell 5.1 기본 파이프를 쓰지 않는다. UTF-8 파일을 source R --file R/source.txt 및 search R 검색키 결과 --file R/result.txt 로 읽는다. 깨짐, HTTP 오류는 미확인 사유로 남긴다. 원문에 없음도 reason을 적는다.
+PowerShell 5.1 기본 파이프를 쓰지 않는다. UTF-8 파일을 source R --advisory 공식URL --file R/source.txt 및 search R 검색키 결과 --file R/result.txt 로 읽는다. 깨짐, HTTP 오류는 미확인 사유로 남긴다. 원문에 없음도 reason을 적는다.
 
 ## 2026-12-23 첫 등장 설명과 문장부호 계약
 
@@ -63,7 +63,3 @@ PowerShell 5.1 기본 파이프를 쓰지 않는다. UTF-8 파일을 source R --
 ## 원문과 독자 검증
 
 첫 화면에서 누구에게 어떤 영향이 있는지, 지금 할 일과 새로 확인된 사실을 쉬운 말로 밝힌다. 업체 역할과 생소한 용어는 처음에 설명한다. 정정은 이전 내용과 달라진 근거를 함께 적는다. 가운데점은 피하고 확인한 P1~P4 기사를 분량 때문에 빼지 않는다. 정기판으로 넘길 항목은 docs/AUDIT.md를 따른다. 속보는 기존 claim과 defer 절차를 유지한다.
-
-정기판 편집은 docs/AUDIT.md를 따른다. 악용과 피해 신호, High 이상 재검토, 신규 권고, 일반 갱신 순으로 확인한다. 시간이 부족하면 남은 행을 ["미검증", "시간 부족", ""]으로 기록하고 건수와 이유를 수집 현황에 표시해 다음 회차로 넘긴다. 속보는 기존 claim과 defer 절차를 유지한다.
-
-정기판에서는 이월된 신규 권고는 기존 순위를 유지하고 같은 순위에서는 오래 기다린 건부터 확인한다. 실제 갱신은 전후를 대조한다. 시간 부족 미검증 전체와 그중 악용 또는 피해 신호 수, High 이상 재검토 수를 결합 출력 그대로 전문 하단에 표시한다. 두 분류는 겹칠 수 있다. 중요 행부터 검토하고 남은 행을 우선 이월하며, 일부 미확인 때문에 원문 검증을 마친 기사까지 보류하지 않는다.

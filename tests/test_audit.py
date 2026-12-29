@@ -83,7 +83,7 @@ class Audit(unittest.TestCase):
         with self.assertRaises(audit.AuditError):
             validate()
         (self.root/"advisory.jsonl").write_text(json.dumps([audit.digest(url),audit.digest("notice"),
-                                                          self.now.isoformat()]),encoding="utf8")
+                                                          self.now.isoformat()])+"\n",encoding="utf8")
         validate()
         with self.assertRaisesRegex(audit.AuditError, "preserve advisory evidence"):
             audit.check_advisory(self.root, item, preserve=True)
@@ -91,6 +91,12 @@ class Audit(unittest.TestCase):
         folder.mkdir()
         path = folder / (audit.digest("notice") + ".txt")
         path.write_bytes(b"notice")
+        audit.check_advisory(self.root, item, preserve=True)
+        with (self.root/"advisory.jsonl").open("a", encoding="utf8") as log:
+            print(json.dumps([audit.digest(url),audit.digest("revision"),self.now.isoformat()]), file=log)
+        with self.assertRaisesRegex(audit.AuditError, "preserve advisory evidence"):
+            audit.check_advisory(self.root, item, preserve=True)
+        (folder/(audit.digest("revision")+".txt")).write_bytes(b"revision")
         audit.check_advisory(self.root, item, preserve=True)
         path.write_bytes(b"changed")
         with self.assertRaisesRegex(audit.AuditError, "preserve advisory evidence"):
@@ -384,6 +390,8 @@ class Audit(unittest.TestCase):
             with self.assertRaisesRegex(audit.AuditError,"source unavailable"):
                 audit.main()
         self.assertEqual(set(audit.failures(self.root)),{"1"})
+        with self.assertRaisesRegex(audit.AuditError, "unverified reason"):
+            audit.reconcile(self.root,index,{"1":["미검증","시간 부족",""]},set(),self.now)
         self.assertFalse((self.root/"source.jsonl").exists())
 
     def test_shared_changes_check_each_row(self):
@@ -493,8 +501,107 @@ class Audit(unittest.TestCase):
         self.assertEqual(expired,[])
         self.assertTrue(queue[0]["revised"])
 
+    def test_first_observation_respects_revision_cutoff(self):
+        from unittest.mock import patch
+        cut = self.now
+        rows = [dict(source="github", url=f"https://example.org/{i}", title="notice",
+                     published=(cut-timedelta(days=1)).isoformat(), updated=stamp,
+                     eligible_at=cut.isoformat(), window_status="in_window")
+                for i, stamp in enumerate((cut.isoformat(), (cut-timedelta(days=1)).isoformat(),
+                                           (cut+timedelta(seconds=1)).isoformat(), None))]
+        with patch("tempfile.tempdir", str(self.root)):
+            pages = daily_feeds.write_pages(rows)
+        with patch.object(audit, "rechecks", return_value=[(dict(rows[0], url="https://example.org/r"), ["High","review"])]):
+            audit.begin(self.root, dict(cutoff=cut.isoformat(), collection={}, eligible_count=4, pages=pages), self.state)
+        index = audit.read(self.root/"index.json")
+        self.assertEqual({r["url"] for r in index.values() if r.get("revised")}, {rows[0]["url"],"https://example.org/r"})
+        self.assertEqual(audit.priority(index["5"]), 3)
+        audit.save(self.root/"changes.json", {"5":dict(kind="최초 공개, 대상 아님", source=rows[0]["url"])})
+        with self.assertRaisesRegex(audit.AuditError, "initial scope"):
+            audit.reconcile(self.root, {"5":index["5"]}, {"5":["비대상","처음 공지된 제품이 대상 범위 밖임",""]}, {"5"}, cut)
+
+    def test_github_registration_and_prior_version(self):
+        from unittest.mock import patch
+        cut = self.now
+        def item(i, gap, source="github"):
+            return dict(source=source, id=str(i), url=f"https://example.org/{i}", title="update_match field",
+                        published=(cut-timedelta(seconds=gap)).isoformat(), updated=cut.isoformat(),
+                        eligible_at=cut.isoformat(), window_status="in_window")
+        rows = [item(i, gap) for i, gap in enumerate((0, 2, 5, 299, 300, 301))]
+        rows += [item(6, 2, "msrc"), dict(item(7, 2), title="Update: scope changed"), item(8, 2)]
+        checks = [dict(r, url=r["url"]+"r") for r in rows[:7]] + [dict(rows[8], id="previous")]
+        with patch("tempfile.tempdir", str(self.root)):
+            pages = daily_feeds.write_pages(rows)
+        with patch.object(audit, "rechecks", return_value=[(r, ["Medium","review"]) for r in checks]):
+            audit.begin(self.root, dict(cutoff=cut.isoformat(), collection={}, eligible_count=len(rows), pages=pages), self.state)
+        index = audit.read(self.root/"index.json")
+        self.assertEqual({r["url"].split("/")[-1] for r in index.values() if r.get("revised")},
+                         {"5","6","7","8","5r","6r"})
+        row = next(r for r in index.values() if r["url"] == rows[1]["url"])
+        self.assertEqual(audit.priority(row), 2)
+        decision = {"1":["비대상","공식 최초 게시 이력을 확인한 결과 적용 환경이 대상 밖임",""]}
+        quote = "Published on Dec 22, 2026"
+        api = '"published_at": "2026-12-21T22:00:01Z"'
+        invalid = [api.replace("published_at", name) for name in
+                   ("updated_at", "republished_at", "first_published_at", "published_at_extra", "published_at2")]
+        body = quote + "\n{" + ", ".join([api, *invalid]) + "}"
+        h = audit.digest(body)
+        def reconcile():
+            return audit.reconcile(self.root, {"1":row}, decision, {"1"}, cut, sources={"1":h}, texts={h:body})
+        change = dict(kind="최초 공개, 대상 아님", source=row["url"])
+        for value in ("", "Published on Dec 21, 2026", api.replace("01Z", "02Z"), *invalid, quote, api):
+            (self.root/"changes.json").write_text(json.dumps({"1":dict(change, initial=value)}), encoding="utf8")
+            if value in (quote, api):
+                self.assertEqual(reconcile(), ([],[]))
+            else:
+                with self.assertRaisesRegex(audit.AuditError, "initial publication evidence"):
+                    reconcile()
+        pending, _ = audit.reconcile(self.root, {"1":row}, {"1":["보류","확인 중",""]}, {"1"}, cut)
+        self.assertNotIn("check_initial", pending[0])
+        self.assertNotIn("github_version", pending[0])
+        later = self.root/"later"
+        later.mkdir()
+        with patch("tempfile.tempdir", str(self.root)), patch.object(audit, "followups", return_value=pending):
+            pages = daily_feeds.write_pages([dict(rows[1], title="changed affected versions", eligible_at=None)], cutoff=cut)
+            audit.begin(later, dict(cutoff=cut.isoformat(), collection={}, review_count=1, review_pages=pages), self.state)
+        self.assertTrue(audit.read(later/"index.json")["1"]["revised"])
+
+    def test_powershell_failure_log(self):
+        import sys
+        from unittest.mock import patch
+        audit.save(self.root/"index.json", {"1":dict(title="notice", url="https://example.org/a")})
+        path = self.root/"error.txt"
+        for message, kind in (("작업 시간을 초과했습니다.", "timeout"),
+                              ("원격 이름을 확인할 수 없습니다.: 'no-such-host.invalid'", "dns"),
+                              ("The remote name could not be resolved: 'no-such-host.invalid'", "dns"),
+                              ("기본 연결이 닫혔습니다. 받기에서 예기치 않은 오류가 발생했습니다.", "reset")):
+            self.assertEqual(audit.failure_kind(message), kind)
+            self.assertIsNone(audit.failure_kind(message+" 오류를 해결하는 방법"))
+            self.assertIsNone(audit.failure_kind(message+"\n오류를 해결하는 방법"))
+            path.write_text("Invoke-WebRequest : "+message+"\n위치 test.ps1:1", encoding="utf8")
+            with patch.object(sys, "argv", ["audit","source",str(self.root),"--row","1","--failed",kind,"--file",str(path)]):
+                with self.assertRaisesRegex(audit.AuditError, "source unavailable"):
+                    audit.main()
+            self.assertEqual(audit.failures(self.root)["1"][2], kind)
+        self.assertFalse((self.root/"source.jsonl").exists())
+
+    def test_output_failure_cannot_complete_review(self):
+        import sys
+        from unittest.mock import patch
+        audit.save(self.root/"index.json", {"1":{"title":"notice"}})
+        path = self.root/"in.txt"
+        path.write_text("notice",encoding="utf8")
+        with patch.object(sys,"argv",["audit","source",str(self.root),"--row","1","--file",str(path)]), \
+                patch("builtins.print", side_effect=BrokenPipeError), self.assertRaises(BrokenPipeError):
+            audit.main()
+        for name in ("source-progress.jsonl","source.jsonl"):
+            self.assertFalse((self.root/name).exists())
+
     def test_transport_errors_are_not_time_short(self):
-        for body,kind in (("HTTP 401 Unauthorized","4xx"),("HTTP Error 410: Gone","4xx"),
+        for body,kind in (("Invoke-WebRequest : The remote server returned an error: (403) Forbidden.","403"),
+                          ("Invoke-RestMethod: Response status code does not indicate success: 429 (Too Many Requests).","429"),
+                          ("Invoke-WebRequest : The operation has timed out","timeout"),
+                          ("HTTP 401 Unauthorized","4xx"),("HTTP Error 410: Gone","4xx"),
                           ("HTTP 451","4xx"),("curl: (22) The requested URL returned error: 403","403"),
                           ("Request failed with status code 403","403"),("curl: (35) TLS connect error","reset"),
                           ("원격 서버에서 (403) 사용할 수 없음 오류를 반환했습니다.","403"),

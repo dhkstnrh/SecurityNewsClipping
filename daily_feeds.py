@@ -12,6 +12,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from urgent_collector import FEEDS, KST, UTC, MAX_ITEMS, scan_feeds
+from src.audit import revised_at
 from src.editorial import briefing_window
 from src.trends import WEEKLY
 from src.review import SITES, required, discovery_tasks
@@ -73,7 +74,7 @@ def search_tasks(sources, start, end):
             for name, domain in sites.items()]
 
 
-def write_pages(articles):
+def write_pages(articles, *, cutoff=None):
     """Return a manifest only when the entire private snapshot has been written."""
     directory = Path(tempfile.mkdtemp(prefix="brief-pages-"))
     pages = []
@@ -91,7 +92,16 @@ def write_pages(articles):
             with index.open("x", encoding="utf8") as stream:
                 for pos, row in enumerate(rows):
                     stream.write(json.dumps([pos, *(row.get(key) for key in keys)], ensure_ascii=False) + "\n")
-            pages.append({"file": str(path), "index": str(index), "count": len(rows)})
+            revised, versions = [], {}
+            for i, row in enumerate(rows):
+                end = cutoff or (datetime.fromisoformat(row["eligible_at"]) if row.get("eligible_at") else None)
+                if end and revised_at(row, end):
+                    revised.append(i)
+                if (end and row.get("source") == "github" and row.get("id") and row.get("updated")
+                        and datetime.fromisoformat(row["updated"]) <= end):
+                    versions[str(i)] = row["id"]
+            pages.append({"file": str(path), "index": str(index), "count": len(rows),
+                          "revised": revised, "github_versions": versions})
         if not pages:
             directory.rmdir()
         return pages
@@ -300,9 +310,9 @@ def collect(path, day, slot, now, *, weekly=False, pages=False):
     review = review[:500]
     result["review_count"] = len(review)
     if pages and review:
-        result["review_pages"] = write_pages([dict(r, window_status="daily_review", eligible_at=None) for r in review])
+        result["review_pages"] = write_pages([dict(r, window_status="daily_review", eligible_at=None) for r in review], cutoff=cutoff)
     if pages:
-        result["pages"] = write_pages(articles)
+        result["pages"] = write_pages(articles, cutoff=cutoff)
         return result
     bounded, remaining = [], OUTPUT_BYTES - 32768
     for item in articles:

@@ -45,6 +45,28 @@
     "cases": [],
     "limit": "독립 판정 미도착"
   },
+  "failure_example": {
+    "row": "12",
+    "input": "Invoke-WebRequest : The remote server returned an error: (403) Forbidden.",
+    "failed": "403"
+  },
+  "powershell_examples": {
+    "timeout": "작업 시간을 초과했습니다.",
+    "dns": "원격 이름을 확인할 수 없습니다.",
+    "reset": "기본 연결이 닫혔습니다. 받기에서 예기치 않은 오류가 발생했습니다."
+  },
+  "github_registration_example": {
+    "source": "github",
+    "published": "2026-12-29T07:14:58+09:00",
+    "updated": "2026-12-29T07:15:00+09:00",
+    "check_initial": true
+  },
+  "first_observation_example": {
+    "published": "2026-12-27T11:00:00+09:00",
+    "updated": "2026-12-29T07:15:00+09:00",
+    "eligible_at": "2026-12-29T07:15:00+09:00",
+    "revised": true
+  },
   "deferrals": {
     "12": {
       "reason": "공식 공지 접근이 HTTP 403으로 실패해 영향 범위를 다음 판에 재확인",
@@ -60,6 +82,7 @@
     },
     "2": {
       "kind": "최초 공개, 대상 아님",
+      "initial": "Published on Dec 29, 2026",
       "source": "https://example.org/notice"
     }
   },

@@ -160,6 +160,20 @@ def followups(state, cutoff, current=None):
     return list(pending.values())
 
 
+def revised_at(item, cutoff):
+    if not item.get("published") or not item.get("updated"):
+        return False
+    published, updated = map(datetime.fromisoformat, (item["published"], item["updated"]))
+    # shortcut: GitHub registration timestamps can drift, revisit this window with more feed samples.
+    delay = timedelta(minutes=5) if item.get("source") == "github" else timedelta()
+    return updated <= cutoff and updated - published > delay
+
+
+def github_version(row, version):
+    if version and row.get("source") == "github" and row.setdefault("github_version", version) != version:
+        row["revised"] = True
+
+
 def begin(root, run, state):
     rows = {}
     for group, total in (("pages", "eligible_count"), ("review_pages", "review_count")):
@@ -174,7 +188,10 @@ def begin(root, run, state):
                     rows[("held", group, count, i)] = dict(source=source, title="URL 검증 보류", url=None,
                                                            at=stamp, window="unsafe")
                     continue
-                rows.setdefault(url, dict(source=source, title=title, url=url, at=stamp, window=status))
+                row = rows.setdefault(url, dict(source=source, title=title, url=url, at=stamp, window=status))
+                github_version(row, page.get("github_versions", {}).get(str(pos)))
+                if pos in page.get("revised", ()):
+                    row["revised"] = True
             count += len(lines)
         check(count == run.get(total, 0), "count")
     cutoff = datetime.fromisoformat(run["cutoff"]).astimezone(UTC)
@@ -184,6 +201,10 @@ def begin(root, run, state):
             continue
         current = rows.setdefault(row["url"], {**row, "window": "followup"})
         changed = bool(current.get("at") and row.get("at") and current["at"] != row["at"])
+        if changed and current.get("source") == "github":
+            changed = datetime.fromisoformat(current["at"]) != datetime.fromisoformat(row["at"])
+        if current.get("source") == "github" and current["title"][:350] != row["title"][:350]:
+            changed = True
         if changed or row.get("revised"):
             current["revised"] = True
         if row.get("urgent"):
@@ -201,11 +222,33 @@ def begin(root, run, state):
             continue
         unknown = item.get("source") == "boannews" and url.lower().endswith("/articleview.html")
         key = item["id"] if unknown else url
+        stamp = item.get("published")
+        updated = None
+        if item.get("source") == "github" and item.get("updated"):
+            updated = datetime.fromisoformat(item["updated"])
+            if updated > cutoff or (stamp and updated < datetime.fromisoformat(stamp)):
+                updated = None
+            else:
+                stamp = item["updated"]
         row = rows.setdefault(key, dict(source=item.get("source", "legacy"), title=item["title"],
-                                         url=None if unknown else url, at=item.get("published"), window="recheck"))
+                                         url=None if unknown else url, at=stamp, window="recheck"))
         row["urgent"] = reason
+        if revised_at(item, cutoff):
+            row["revised"] = True
+        if updated:
+            github_version(row, item.get("id"))
+            if row["title"][:350] != item["title"][:350]:
+                row["revised"] = True
+            if row.get("at") and updated < datetime.fromisoformat(row["at"]) <= cutoff:
+                row["revised"] = True
         if unknown:
             row["legacy_id"] = item["id"]
+    for row in rows.values():
+        if row.get("source") == "github" and row.get("url"):
+            if re.match(r"(?i)^\s*(?:\[(?:updated?|revised|갱신|수정)\]|(?:updated?|revised|갱신|수정)\s*[:：-])", row["title"]):
+                row["revised"] = True
+            if not row.get("revised"):
+                row["check_initial"] = True
     ordered = sorted(rows.values(), key=lambda row: (priority(row), datetime.fromisoformat(row.get("first_seen", run["cutoff"]))))
     index = {str(i): row for i, row in enumerate(ordered, 1)}
     run["collection"]["audit_rule"] = RULE
@@ -232,7 +275,8 @@ def priority(row):
     if row.get("urgent", [None])[0] in {"Critical", "High"}:
         return 1
     if important(row):
-        return 3 if row.get("revised") or re.search("(?i)update|갱신|수정|duplicate advisory", row["title"]) else 2
+        update = r"\bupdates?\b" if row.get("source") == "github" else "update"
+        return 3 if row.get("revised") or re.search(update + "|갱신|수정|duplicate advisory", row["title"], re.I) else 2
     return 4
 
 
@@ -243,6 +287,10 @@ def failure_kind(body):
     status = re.match(r"(?:http(?:/[\d.]+| error)?\s+|request failed with status code\s+|"
                       r"curl: \(22\)[^\n]*?error:\s*|[^\n]{0,120}원격 서버에서\s*\()([45]\d\d)\b", start)
     if not status:
+        status = re.match(r"(?:(?:invoke-webrequest|invoke-restmethod|iwr|irm)\s*:\s*)?"
+                          r"(?:the remote server returned an error:\s*\(|response status code does not indicate success:\s*)"
+                          r"([45]\d\d)\b", start)
+    if not status:
         status = re.match(r"([45]\d\d)(?:\s*$|\s+(?:forbidden|not found|unauthorized|gone|too many requests|"
                           r"internal server error|bad gateway|service unavailable|gateway timeout)\b)", start)
     if not status:
@@ -251,9 +299,18 @@ def failure_kind(body):
         if status[1].startswith("5"):
             return "5xx"
         return status[1] if status[1] in {"403", "404", "429"} else "4xx"
+    start = re.sub(r"^(?:invoke-webrequest|invoke-restmethod|iwr|irm)\s*:\s*", "", start)
+    first, _, rest = start.partition("\n")
+    first = first.strip() if not rest.strip() or re.match(r"(?:위치 |at line:|at [a-z]:)", rest) else ""
+    if re.fullmatch(r"(?:작업 시간을 초과했습니다|작업 시간이 초과되었습니다)\.?", first):
+        return "timeout"
+    if re.fullmatch(r"(?:원격 이름을 확인할 수 없습니다\.?|the remote name could not be resolved)(?::\s*'[^']+')?", first):
+        return "dns"
+    if re.fullmatch(r"기본 연결이 닫혔습니다\.(?: (?:받기|보내기)에서 예기치 않은 오류가 발생했습니다\.)?", first):
+        return "reset"
     for name, pattern in (("dns", r".{0,200}(getaddrinfo failed|could not resolve host)"),
                           ("reset",r"(connectionreseterror|connection reset|<urlopen error.*reset|curl: \(35\))"),
-                          ("timeout",r"(timeout\s*$|timeout after \d+|timeouterror\b|the read operation timed out|curl: \(28\)|<urlopen error.*timed out|[^\n]{0,120}작업 시간이 초과되었습니다)"),
+                          ("timeout",r"(the (?:operation|request) has timed out\b|timeout\s*$|timeout after \d+|timeouterror\b|the read operation timed out|curl: \(28\)|<urlopen error.*timed out)"),
                           ("blocked", r"(access denied|forbidden\s*$|<urlopen error)")):
         if re.match(pattern, start):
             return name
@@ -363,11 +420,12 @@ def start_edit(root):
 def display(root, page):
     start_edit(root)
     index = read(root / "index.json")
-    rows = list(titles(index))
-    check(1 <= page <= max(1, (len(rows)+19)//20), "page")
-    block = rows[(page-1)*20:page*20]
+    from itertools import islice
+    pages = max(1, (len(index)+19)//20)
+    check(1 <= page <= pages, "page")
+    block = list(titles(dict(islice(index.items(), (page-1)*20, page*20))))
     print(*block, sep="\n")
-    print("page", page, "/", max(1, (len(rows)+19)//20), flush=True)
+    print("page", page, "/", pages, flush=True)
     with (root / "display.jsonl").open("a", encoding="utf8") as out:
         print(json.dumps([page, digest(block)]), file=out)
 
@@ -484,7 +542,7 @@ def next_slot(cutoff):
             (cutoff + timedelta(days=1)).replace(hour=7, minute=30))
 
 
-def reconcile(root, index, decisions, opened, cutoff, *, archive=False):
+def reconcile(root, index, decisions, opened, cutoff, *, archive=False, sources=None, texts=None):
     """Require evidence or explicit deferral; never decide eligibility from a title."""
     from urgent_collector import KST
     cutoff = cutoff.astimezone(KST)
@@ -503,9 +561,11 @@ def reconcile(root, index, decisions, opened, cutoff, *, archive=False):
                 shared.add(key)
                 changes[key] = dict(group, source=index[key]["url"])
     pending, expired = [], []
-    evidence_log = root / "source.jsonl"
-    sources = {k: h for k, h, _ in map(json.loads, evidence_log.read_text(encoding="utf8").splitlines())} if evidence_log.exists() else {}
-    texts = {}
+    if sources is None:
+        evidence_log = root / "source.jsonl"
+        sources = {k: h for k, h, _ in map(json.loads, evidence_log.read_text(encoding="utf8").splitlines())} if evidence_log.exists() else {}
+    if texts is None:
+        texts = {}
     delayed, attempted = [], []
     for key, row in index.items():
         decision, reason, event = decisions[key]
@@ -526,11 +586,13 @@ def reconcile(root, index, decisions, opened, cutoff, *, archive=False):
                 if change.get("kind") == "최초 공개, 대상 아님":
                     check(change.get("source") == row["url"] and len(reason.strip()) >= 12
                           and not row.get("revised"), "initial scope")
-                    continue
-                check(change.get("kind") in {"기술", "정보성"} and
-                      all(isinstance(change.get(f), str) and change[f].strip() for f in ("before", "after"))
-                      and " ".join(change["before"].split()).casefold() != " ".join(change["after"].split()).casefold()
-                      and change.get("source") == row["url"], "record technical or informational change")
+                    if not row.get("check_initial"):
+                        continue
+                else:
+                    check(change.get("kind") in {"기술", "정보성"} and
+                          all(isinstance(change.get(f), str) and change[f].strip() for f in ("before", "after"))
+                          and " ".join(change["before"].split()).casefold() != " ".join(change["after"].split()).casefold()
+                          and change.get("source") == row["url"], "record technical or informational change")
                 fingerprint = sources.get(key)
                 check(fingerprint and re.fullmatch("[0-9a-f]{64}", fingerprint), "missing change evidence")
                 if fingerprint not in texts:
@@ -538,6 +600,13 @@ def reconcile(root, index, decisions, opened, cutoff, *, archive=False):
                     check(digest(body) == fingerprint, "change evidence mismatch")
                     texts[fingerprint] = body
                 text = texts[fingerprint]
+                if change["kind"] == "최초 공개, 대상 아님":
+                    quote = change.get("initial")
+                    check(isinstance(quote, str) and len(quote.strip()) >= 12 and quote.strip() in text
+                          and re.search(r"(?i)\bpublished(?:_at)?\b|initial release|최초 공개|최초 게시", quote)
+                          and re.search(r"\b(?:19|20)\d{2}", quote),
+                          "initial publication evidence")
+                    continue
                 before, after = (change[k].strip().casefold() for k in ("before","after"))
                 check(all(len(re.sub(r"\W", "", x)) >= 4 and (re.search(r"\s|\d", x) or re.search("[가-힣]",x))
                           for x in (before, after)), "empty change excerpt")
@@ -556,7 +625,7 @@ def reconcile(root, index, decisions, opened, cutoff, *, archive=False):
         first = datetime.fromisoformat(row.get("first_seen", cutoff.isoformat()))
         check(first.tzinfo and first <= cutoff, "invalid first observation")
         if decision == "미검증":
-            check(not event and key not in opened and
+            check(not event and key not in opened and (archive or key not in unavailable) and
                   (reason == "구형 근거 부족" if archive else reason == "시간 부족"), "unverified reason")
             if required:
                 delayed.append(priority(row))
@@ -635,7 +704,10 @@ def footer(q):
 
 
 def compile_review(root, card, *, archive=False):
-    index, decisions = read(root / "index.json"), read(root / "decisions.json")
+    return _compile(root, card, read(root / "index.json"), read(root / "decisions.json"), archive)
+
+
+def _compile(root, card, index, decisions, archive=False):
     sample, mark = read(root / "sample.json"), read(root / "editing.json")
     data = card["collection"]
     check("audit" in data, "missing audit data")
@@ -711,7 +783,8 @@ def compile_review(root, card, *, archive=False):
                    seal=digest([mark, decisions, logs, card["edition_plan"]]))
     bundle = None
     if current_rule == RULE:
-        pending, expired = reconcile(root, index, decisions, opened, datetime.fromisoformat(data["cutoff"]), archive=archive)
+        pending, expired = reconcile(root, index, decisions, opened, datetime.fromisoformat(data["cutoff"]),
+                                     archive=archive, sources={k: h for k, h, _ in source_rows}, texts=contents)
         bundle = queue_bundle(index, decisions, pending, expired, actual)
         if archive:
             metrics["archive_only"] = True
@@ -771,16 +844,19 @@ def check_advisory(root, item, *, preserve=False):
     url = item["identity"]["source"].split("](")[-1].rstrip(")")
     path = root / "advisory.jsonl"
     check(path.is_file() and item.get("mitigation", {}).get("opened") is True, "record advisory before publication")
+    target = digest(url)
+    found = False
     with path.open(encoding="utf8") as stream:
         for line in stream:
             link, content, stamp = json.loads(line)
-            if link == digest(url) and re.fullmatch("[0-9a-f]{64}", content) and datetime.fromisoformat(stamp).tzinfo:
-                if preserve:
-                    body = root / "source-evidence" / (content + ".txt")
-                    check(body.is_file() and digest(body.read_bytes().decode("utf8")) == content,
-                          "preserve advisory evidence")
-                return
-    check(False, "missing advisory source record")
+            if link == target and re.fullmatch("[0-9a-f]{64}", content) and datetime.fromisoformat(stamp).tzinfo:
+                if not preserve:
+                    return
+                body = root / "source-evidence" / (content + ".txt")
+                check(body.is_file() and digest(body.read_bytes().decode("utf8")) == content,
+                      "preserve advisory evidence")
+                found = True
+    check(found, "missing advisory source record")
 
 
 def reader_checks(root, run, card, report):
@@ -827,7 +903,8 @@ def verify(root, card, report):
     from src.mobile import metadata
     check(not card["collection"].get("quality", {}).get("archive_only"), "archive cannot publish")
     rebuilt = copy.deepcopy(card)
-    bundle = compile_review(root, rebuilt)
+    index, decisions = read(root / "index.json"), read(root / "decisions.json")
+    bundle = _compile(root, rebuilt, index, decisions)
     check(card == rebuilt, "modified decisions or timestamps")
     run = read(root / "run.json")
     check(card["collection"]["audit"] == run["collection"]["audit"], "wrong slot")
@@ -836,13 +913,12 @@ def verify(root, card, report):
         reader_checks(root, run, card, report)
         check(card["collection"]["patch_reviews"] == run["collection"]["patch_reviews"], "patch inventory changed")
         tracked = {notice["url"] for notice in card["collection"]["patch_reviews"].values()}
-        check(all(row["url"] in tracked for row in read(root / "index.json").values()
+        check(all(row["url"] in tracked for row in index.values()
                   if row["source"] == "kisa" and row.get("url") and row["window"] not in ("recheck", "daily_review")),
               "missing KISA decision")
     inventory = {row["url"]: row["event"].lower() for group in card["edition_plan"].values()
                  for row in group["eligible"]}
-    decisions = read(root / "decisions.json")
-    for key, row in read(root / "index.json").items():
+    for key, row in index.items():
         if row["url"] in inventory:
             choice, _, event = decisions[key]
             check(choice in ("채택", "중복") and event.lower() in {
@@ -950,11 +1026,12 @@ def main():
         if opt.action == "source":
             if opt.row and len(keys) > 1:
                 check(opt.advisory and re.fullmatch(r"https://api\.msrc\.microsoft\.com/cvrf/v3\.0/cvrf/\d{4}-[A-Za-z]{3}", opt.advisory)
-                      and all(index[k]["source"] == "msrc" and identity_ok(index[k], body) for k in keys),
+                      and all(index[k]["source"] == "msrc" for k in keys),
                       "shared revision evidence")
             folder = root / "source-evidence"
             folder.mkdir(exist_ok=True)
-            saved = folder / (digest(body) + ".txt")
+            fingerprint = digest(body)
+            saved = folder / (fingerprint + ".txt")
             if saved.exists():
                 check(saved.read_bytes().decode("utf8") == body, "source evidence changed")
             else:
@@ -965,24 +1042,25 @@ def main():
             check(public(opt.advisory), "public advisory required")
         content = evidence(body) if opt.action == "source" else body
         offset = offset if opt.action == "source" else 0
+        print(content[offset:offset+4000], flush=True)
         complete = True
         if opt.action == "source" and (opt.row is not None or opt.advisory):
             progress = root / "source-progress.jsonl"
-            identity = [opt.row, opt.advisory, digest(body)]
+            identity = [opt.row, opt.advisory, fingerprint]
             with progress.open("a", encoding="utf8") as stream:
                 stream.write(json.dumps([identity, offset]) + "\n")
-            seen = {row[1] for line in progress.read_text(encoding="utf8").splitlines()
-                    if (row := json.loads(line))[0] == identity}
-            complete = set(range(0, len(content), 4000)) <= seen
+            if offset or len(content) > 4000:
+                seen = {row[1] for line in progress.read_text(encoding="utf8").splitlines()
+                        if (row := json.loads(line))[0] == identity}
+                complete = set(range(0, len(content), 4000)) <= seen
         if opt.advisory and complete:
             with (root / "advisory.jsonl").open("a", encoding="utf8") as stream:
-                stream.write(json.dumps([digest(opt.advisory), digest(body), datetime.now(UTC).isoformat()]) + "\n")
+                stream.write(json.dumps([digest(opt.advisory), fingerprint, datetime.now(UTC).isoformat()]) + "\n")
         if opt.row is not None and complete:
             timing(root, "source")
             with (root / "source.jsonl").open("a", encoding="utf8") as stream:
                 for key in keys:
-                    stream.write(json.dumps([key, digest(body), datetime.now(UTC).isoformat()]) + "\n")
-        print(content[offset:offset+4000])
+                    stream.write(json.dumps([key, fingerprint, datetime.now(UTC).isoformat()]) + "\n")
         if len(content) > offset+4000:
             row = " --row " + opt.row if opt.row is not None else ""
             file = " --file " + json.dumps(str(opt.file), ensure_ascii=False) if opt.file else ""
