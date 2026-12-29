@@ -45,6 +45,24 @@
     "cases": [],
     "limit": "독립 판정 미도착"
   },
+  "deferrals": {
+    "12": {
+      "reason": "공식 공지 접근이 HTTP 403으로 실패해 영향 범위를 다음 판에 재확인",
+      "due": "2026-12-29T13:00:00+09:00"
+    }
+  },
+  "changes": {
+    "76": {
+      "kind": "기술",
+      "before": "fixed 4.0.2",
+      "after": "fixed 4.1.1",
+      "source": "https://example.org/security/revision-history"
+    },
+    "2": {
+      "kind": "최초 공개, 대상 아님",
+      "source": "https://example.org/notice"
+    }
+  },
   "correction": {
     "mode": "correction",
     "status": "update",
@@ -58,5 +76,43 @@
         "source": "[공식 권고](https://example.org/security/advisory)"
       }
     ]
+  },
+  "shared-changes": [
+    {
+      "rows": [
+        "13",
+        "14"
+      ],
+      "kind": "정보성",
+      "before": "Updated an acknowledgement",
+      "after": "This is an informational change only."
+    }
+  ],
+  "decisions_example": {
+    "1": [
+      "미검증",
+      "시간 부족",
+      ""
+    ],
+    "2": [
+      "비대상",
+      "최초 공개된 제품의 적용 환경이 편집 대상 밖임",
+      ""
+    ],
+    "3": [
+      "중복",
+      "동일한 대상과 조치를 확인했고 새로 알려진 사실이 없음",
+      "example-organization-incident"
+    ]
+  },
+  "time_short_example": {
+    "unverified": {
+      "시간 부족": 3
+    },
+    "time_short": {
+      "harm": 2,
+      "high": 1
+    },
+    "footer_suffix": "시간 부족 미검증 3건 (악용 또는 피해 신호 2건, High 이상 재검토 1건)"
   }
 }

@@ -167,7 +167,7 @@ def verify_receipt(receipt, expected):
     return receipt_id(receipt)
 
 
-def send(db, event, revision, body, *, post=None, entries=(), snapshot=None, collection=None):
+def send(db, event, revision, body, *, post=None, entries=(), snapshot=None, collection=None, bundle=None):
     prior = db.execute("SELECT status FROM deliveries WHERE event = ? AND revision = ?",
                        (event, revision)).fetchone()
     if prior:
@@ -210,7 +210,7 @@ def send(db, event, revision, body, *, post=None, entries=(), snapshot=None, col
         if entries or snapshot is not None:
             reserve(db, event, revision, entries)
         if snapshot is not None:
-            checkpoints.stage(db, event, collection, snapshot[1])
+            checkpoints.stage(db, event, collection, snapshot[1], bundle=bundle, attempt=reference)
             db.execute("INSERT INTO briefing_payloads VALUES (?, ?, ?) "
                        "ON CONFLICT(event) DO UPDATE SET card=excluded.card, report=excluded.report",
                        (event, *snapshot))
@@ -389,7 +389,7 @@ def manual_preview(root):
     return day, card, report, (hashlib.sha256(raw).hexdigest(), hashlib.sha256(report).hexdigest())
 
 
-def send_brief(db, day, slot, card=None, report=None, *, strict=False, manual_root=None, approved_hashes=None):
+def send_brief(db, day, slot, card=None, report=None, *, strict=False, manual_root=None, approved_hashes=None, bundle=None):
     if slot == "manual" or (card and card.get("collection", {}).get("manual")):
         audit.check(slot == "manual" and manual_root is not None and strict, "manual verification required")
         checked_day, checked_card, checked_report, hashes = manual_preview(manual_root)
@@ -397,16 +397,18 @@ def send_brief(db, day, slot, card=None, report=None, *, strict=False, manual_ro
         audit.check(db_path.samefile(manual_root / "manual.sqlite3") and day == checked_day
                     and hashes == approved_hashes and card == checked_card and report == checked_report,
                     "manual approval mismatch")
+        bundle = audit.verify(manual_root, card, report.decode("utf-8-sig"))
         with (manual_root / "one-attempt.lock").open("x", encoding="ascii") as lock:
             lock.write(" ".join(hashes))
     event = brief_event(day, slot)
     db.execute(BRIEF_SCHEMA)
     if card is not None:
+        audit.check(not card.get("collection",{}).get("quality",{}).get("archive_only"), "archive cannot publish")
         body, entries = validated_brief(day, slot, card, report, strict=strict)
         print("card:", end=" ")
         status = send(db, event, "card", body, entries=entries,
                       snapshot=(json.dumps(body), report),
-                      collection=card.get("collection") if strict else None)
+                      collection=card.get("collection") if strict else None, bundle=bundle)
         if status:
             return status
     stages = dict(db.execute("SELECT revision, status FROM deliveries WHERE event = ?", (event,)))
@@ -895,6 +897,7 @@ def main(argv=None):
         cutoff = datetime.fromisoformat(briefing_window(args.state, args.date, args.slot)["cutoff"])
         if datetime.now(KST) < cutoff:
             raise ValueError("scheduled period not open")
+    bundle = None
     if args.action == "brief" and (args.scheduled or "collection" in card):
         audit.check(not card["collection"].get("manual"), "use manual-preview")
         readable_card(card)
@@ -905,7 +908,10 @@ def main(argv=None):
         validate_search_log(report.decode("utf-8-sig"))
         if args.scheduled or "audit" in card["collection"]:
             from src.audit import verify
-            verify(args.card.parent, card, report.decode("utf-8-sig"))
+            bundle = verify(args.card.parent, card, report.decode("utf-8-sig"))
+            if bundle and bundle["prior"]:
+                with closing(sqlite3.connect(args.state.resolve().as_uri() + "?mode=ro", uri=True)) as reader:
+                    audit.validate_queue(reader, brief_event(args.date, args.slot), card["collection"]["quality"], bundle)
     if args.action == "brief" and args.dry_run:
         _, entries = validated_brief(args.date, args.slot, card, report)
         preview_status(args.state, entries)
@@ -943,7 +949,7 @@ def main(argv=None):
     try:
         db.execute(DELIVERY_SCHEMA)
         if args.action == "brief":
-            return send_brief(db, args.date, args.slot, card, report, strict=True)
+            return send_brief(db, args.date, args.slot, card, report, strict=True, bundle=bundle)
         if args.action == "brief-resume":
             return send_brief(db, args.date, args.slot)
         if args.action == "confirm":

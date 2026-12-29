@@ -123,7 +123,7 @@ def validate(card, text, window, now):
     return data
 
 
-def stage(db, event, data, report=b""):
+def stage(db, event, data, report=b"", *, bundle=None, attempt=None):
     db.execute("""CREATE TABLE IF NOT EXISTS coverage_gaps (
         event TEXT, source TEXT, start TEXT, end TEXT, closed_reason TEXT, completed TEXT,
         PRIMARY KEY(event,source,start))""")
@@ -169,6 +169,13 @@ def stage(db, event, data, report=b""):
                        (event, source, start, end, reason))
         from src.review import persist
         persist(db, event, data.get("searches", {}))
+        # A rejected card can be replaced. Keep exactly the current attempt.
+        db.execute("DELETE FROM review_log WHERE subject=? AND source IN ('coverage:audit','coverage:queue')", (event,))
+        from src import audit
+        if data.get("audit_rule") == audit.RULE:
+            audit.check(attempt and data["quality"]["rule"] == audit.RULE, "missing attempt")
+            audit.validate_queue(db, event, data["quality"], bundle)
+            persist(db, event, {"coverage:queue": dict(attempt=attempt, bundle=bundle)})
         if "quality" in data:
             persist(db, event, {"coverage:audit": data["quality"]})
         persist(db, event, {"feed:" + key: values for key, values in data.get("counts", {}).items()})
@@ -270,7 +277,8 @@ if __name__ == "__main__":
             parser.error("choose one inventory")
         card["edition_plan"] = json.loads(args.inventory.read_bytes())
     if "audit" in card["collection"]:
-        from src.audit import compile_review
+        from src.audit import compile_review, timing
         compile_review(args.snapshot.parent, card)
+        timing(args.snapshot.parent, "compiled")
     with args.output.open("x", encoding="utf8") as target:
         json.dump(card, target, ensure_ascii=False, indent=2)

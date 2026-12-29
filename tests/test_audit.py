@@ -85,6 +85,26 @@ class Audit(unittest.TestCase):
         (self.root/"advisory.jsonl").write_text(json.dumps([audit.digest(url),audit.digest("notice"),
                                                           self.now.isoformat()]),encoding="utf8")
         validate()
+        with self.assertRaisesRegex(audit.AuditError, "preserve advisory evidence"):
+            audit.check_advisory(self.root, item, preserve=True)
+        folder = self.root / "source-evidence"
+        folder.mkdir()
+        path = folder / (audit.digest("notice") + ".txt")
+        path.write_bytes(b"notice")
+        audit.check_advisory(self.root, item, preserve=True)
+        path.write_bytes(b"changed")
+        with self.assertRaisesRegex(audit.AuditError, "preserve advisory evidence"):
+            audit.check_advisory(self.root, item, preserve=True)
+
+    def test_new_rule_allows_complete_contents_after_articles(self):
+        titles = "".join(f"#### {i}. topic {i}\n> date\n\n" for i in range(1,11))
+        toc = "**목차**\n" + "\n".join(f"- {i}. topic {i}" for i in range(1,11))
+        body = titles + "\n" + toc
+        with self.assertRaisesRegex(audit.AuditError, "incomplete contents"):
+            audit.reader_checks(self.root, {}, {"events": []}, body)
+        audit.reader_checks(self.root, {"collection": {"audit_rule": audit.RULE}}, {"events": []}, body)
+        with self.assertRaisesRegex(audit.AuditError, "incomplete contents"):
+            audit.reader_checks(self.root, {"collection": {"audit_rule": audit.RULE}}, {"events": []}, body.replace("- 4. topic 4", ""))
 
     def test_numbers_and_patch(self):
         a, b = self.item("?idxno=1"), self.item("?idxno=2")
@@ -171,6 +191,346 @@ class Audit(unittest.TestCase):
         with self.assertRaisesRegex(audit.AuditError, "individual review reason"):
             audit.compare(index, decisions, set())
 
+    def test_important_title_holds_need_explicit_deadline(self):
+        cutoff = datetime(2026, 12, 29, 7, 30, tzinfo=collector.KST)
+        row = dict(title="Remote code execution in checker", source="github",
+                   url="https://example.org/advisory", at=cutoff.isoformat())
+        index = {"1": row}
+        decisions = {"1": ["보류", "수정판과 기존 공지의 변경 차이를 확인하지 못함", ""]}
+        with self.assertRaisesRegex(audit.AuditError, "explicit next-slot"):
+            audit.reconcile(self.root, index, decisions, set(), cutoff)
+        due = cutoff.replace(hour=13, minute=0).isoformat()
+        audit.save(self.root / "deferrals.json", {"1": dict(reason=decisions["1"][1], due=due)})
+        with self.assertRaisesRegex(audit.AuditError, "access evidence"):
+            audit.reconcile(self.root, index, decisions, set(), cutoff)
+        (self.root/"unavailable.jsonl").write_text(json.dumps(["1", row["url"], cutoff.isoformat(), "403", audit.digest("HTTP 403")]))
+        pending, expired = audit.reconcile(self.root, index, decisions, set(), cutoff)
+        self.assertEqual((len(pending), expired), (1, []))
+        self.assertEqual(pending[0]["due"], due)
+        index["1"]["first_seen"] = (cutoff-timedelta(days=7)).isoformat()
+        pending, expired = audit.reconcile(self.root, index, decisions, set(), cutoff)
+        self.assertEqual((pending, len(expired)), ([], 1))
+        self.assertEqual(expired[0]["first_seen"], index["1"]["first_seen"])
+
+    def test_informational_change_needs_original_and_before_after(self):
+        cutoff = datetime(2026, 12, 29, 7, 30, tzinfo=collector.KST)
+        index = {"1": dict(title="CVE-2026-12345 update", source="msrc",
+                           url="https://example.org/advisory", at=cutoff.isoformat())}
+        decisions = {"1": ["비대상", "감사 표기만 변경되어 기술적 차이가 없음", ""]}
+        with self.assertRaisesRegex(audit.AuditError, "requires source"):
+            audit.reconcile(self.root, index, decisions, set(), cutoff)
+        with self.assertRaisesRegex(audit.AuditError, "technical or informational"):
+            audit.reconcile(self.root, index, decisions, {"1"}, cutoff)
+        text = "CVE-2026-12345 기존 감사 표기 감사 표기 수정, 패치와 영향 범위 변경 없음"
+        h = audit.digest(text)
+        (self.root/"source-evidence").mkdir()
+        (self.root/"source-evidence"/(h+".txt")).write_bytes(text.encode())
+        (self.root/"source.jsonl").write_text(json.dumps(["1", h, cutoff.isoformat()]))
+        audit.save(self.root / "changes.json", {"1": dict(kind="정보성", before="기존 감사 표기",
+                   after="감사 표기 수정, 패치와 영향 범위 변경 없음", source=index["1"]["url"])})
+        self.assertEqual(audit.reconcile(self.root, index, decisions, {"1"}, cutoff), ([], []))
+
+        path = self.root/"changes.json"
+        old = audit.read(path)["1"]
+        for change in (dict(source="https://example.org/unrelated"),dict(before=old["after"]),dict(after="absent")):
+            path.write_text(json.dumps({"1":dict(old, **change)}))
+            with self.assertRaises(audit.AuditError):
+                audit.reconcile(self.root, index, decisions, {"1"}, cutoff)
+
+    def test_frozen_contract_cannot_be_removed(self):
+        ex = Path(__file__).resolve().parents[1] / "examples"
+        card, report = scheduled_fixture(self.root, ex / "card.json", ex / "report.md")
+        c = audit.read(card)
+        run = audit.read(self.root/"run.json")
+        for obj in (c, run):
+            del obj["collection"]["audit_rule"]
+        (self.root/"run.json").write_text(json.dumps(run))
+        with self.assertRaisesRegex(audit.AuditError, "frozen input"):
+            audit.compile_review(self.root,c)
+
+    def test_prior_must_match_confirmed_original(self):
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS deliveries(event,revision,status,at,message_id);
+            CREATE TABLE editorial_events(delivery,step,event,mode,summary);
+            CREATE TABLE editorial_assessments(delivery,step,event,data);
+            INSERT INTO editorial_events VALUES('alert','v1','prior','new','CVE-2026-11111');
+            INSERT INTO deliveries VALUES('alert','v1','pending','',NULL);
+        """)
+        bundle = audit.queue_bundle({}, {}, [], [])
+        for key, anchor, ok in (("prior","CVE-2026-11111",False),("wrong","CVE-2026-11111",False),
+                                ("prior","CVE-2026-22222",False),("prior","CVE-2026-11111",True)):
+            bundle["prior"] = [[key,anchor]]
+            quality = dict(queue=audit.summary(bundle))
+            if ok:
+                audit.validate_queue(self.db, "daily:test", quality, bundle)
+            else:
+                with self.assertRaisesRegex(audit.AuditError, "unrelated prior"):
+                    audit.validate_queue(self.db, "daily:test", quality, bundle)
+            self.db.execute("UPDATE deliveries SET status='sent',message_id='1'")
+
+        self.db.execute("CREATE TABLE editorial_aliases(alias,event)")
+        self.db.execute("INSERT INTO editorial_aliases VALUES ('CVE-2026-15101','prior')")
+        bundle["prior"] = [["prior","CVE-2026-1510"]]
+        with self.assertRaisesRegex(audit.AuditError,"unrelated prior"):
+            audit.validate_queue(self.db,"daily:test",dict(queue=audit.summary(bundle)),bundle)
+        bundle["prior"] = [["prior","CVE-2026-15101"]]
+        audit.validate_queue(self.db,"daily:test",dict(queue=audit.summary(bundle)),bundle)
+
+    def test_followups_only_from_completed_edition_and_keep_first_observation(self):
+        cutoff = datetime(2026, 12, 29, 7, 30, tzinfo=collector.KST)
+        item = dict(source="github", title="Needs verification", url="https://example.org/advisory",
+                    at=cutoff.isoformat(), first_seen=cutoff.isoformat(), due=cutoff.replace(hour=13).isoformat(),
+                    held_reason="공식 자료의 변경 차이를 확인하지 못함")
+        self.db.execute("CREATE TABLE source_checks (event TEXT,cutoff TEXT,completed TEXT)")
+        self.db.execute("INSERT INTO source_checks VALUES ('daily:test',?,NULL)", (cutoff.isoformat(),))
+        self.db.execute("CREATE TABLE IF NOT EXISTS deliveries(event,revision,status,at,message_id)")
+        self.db.execute("CREATE TABLE delivery_refs(event,revision,ref)")
+        self.db.execute("INSERT INTO delivery_refs VALUES ('daily:test','card','attempt')")
+        self.db.execute("INSERT INTO deliveries VALUES ('daily:test','card','sent','','1')")
+        raw = {"1":dict(url=None, legacy_id="abc", title="held", source="boannews")}
+        bundle = audit.queue_bundle(raw, {"1":["보류","no url",""]}, [item], [])
+        self.assertEqual(bundle["isolated"][0]["id"], "abc")
+        quality = dict(rule=audit.RULE, queue=audit.summary(bundle))
+        review.persist(self.db,"daily:test", {"coverage:audit":quality,
+                       "coverage:queue":dict(attempt="attempt",bundle=bundle)})
+        self.db.commit()
+        later = cutoff.replace(hour=13)
+        self.assertEqual(audit.followups(self.state, later), [])
+        self.db.execute("UPDATE source_checks SET completed=?", (cutoff.isoformat(),))
+        self.db.commit()
+        self.assertEqual(audit.followups(self.state, later), [])
+        self.db.execute("INSERT INTO deliveries VALUES ('daily:test','report','sent','','2')")
+        self.db.commit()
+        self.assertEqual(audit.followups(self.state, later), [item])
+        run = dict(cutoff=later.isoformat(), collection={})
+        audit.begin(self.root, run, self.state)
+        carried = audit.read(self.root / "index.json")["1"]
+        self.assertEqual(carried["first_seen"], cutoff.isoformat())
+        self.assertEqual(carried["held_reason"], item["held_reason"])
+        self.assertEqual(run["collection"]["audit_rule"], audit.RULE)
+
+        root = self.root/"renewed"
+        root.mkdir()
+        page = root/"page"
+        page.write_text(json.dumps([0,"github","new issue",item["url"],later.isoformat(),"in_window"]))
+        audit.begin(root,dict(cutoff=(cutoff+timedelta(days=7)).isoformat(),collection={},
+                    pages=[dict(index=str(page),count=1)],eligible_count=1),self.state)
+        self.assertEqual(audit.read(root/"index.json")["1"]["first_seen"],(cutoff+timedelta(days=7)).isoformat())
+        self.db.execute("UPDATE delivery_refs SET ref='competing'")
+        self.db.commit()
+        self.assertEqual(audit.followups(self.state,later),[])
+        self.db.execute("UPDATE delivery_refs SET ref='attempt'")
+        self.db.execute("DELETE FROM review_log WHERE source='coverage:queue'")
+        self.db.commit()
+        self.assertEqual(audit.followups(self.state,later),[])
+
+    def test_queue_retry_late_receipt_and_expiry(self):
+        t = self.now
+        self.db.execute("CREATE TABLE IF NOT EXISTS deliveries(event,revision,status,at,message_id)")
+        self.db.execute("CREATE TABLE delivery_refs(event,revision,ref)")
+        def row(letter):
+            return dict(url="https://example.org/"+letter, title=letter, at=t.isoformat(), source="example",
+                        first_seen=t.isoformat(), due=(t+timedelta(hours=6)).isoformat(), held_reason="review")
+        a,b,c = map(row,"abc")
+        def stage(name, hour, token, items, expired=(), closed=()):
+            event = "daily:"+name
+            bundle = audit.queue_bundle({}, {}, items, list(expired))
+            bundle["closed"].extend(audit.digest(x["url"]) for x in closed)
+            data = dict(cutoff=(t+timedelta(hours=hour)).isoformat(),start=t.isoformat(),
+                        coverage={},sources={"example":["ok",t.isoformat()]},audit_rule=audit.RULE,
+                        quality=dict(rule=audit.RULE,queue=audit.summary(bundle)))
+            with self.db:
+                checkpoints.stage(self.db,event,data,bundle=bundle,attempt=token)
+                self.db.execute("DELETE FROM delivery_refs WHERE event=?", (event,))
+                self.db.execute("INSERT INTO delivery_refs VALUES (?,'card',?)",(event,token))
+        def confirm(name):
+            event = "daily:"+name
+            with self.db:
+                for rev in ("card","report"):
+                    self.db.execute("INSERT INTO deliveries VALUES (?,?,'sent','',?)",(event,rev,name+rev))
+                checkpoints.complete(self.db,event,t)
+        stage("old",0,"reject",[c])
+        stage("old",0,"replace",[a,b])
+        stage("new",6,"later",[c],closed=[a])
+        confirm("new")
+        next_time = t+timedelta(hours=12)
+        self.assertEqual(audit.followups(self.state,next_time),[c])
+        confirm("old")
+        self.assertEqual(audit.followups(self.state,next_time),[b,c])
+        stage("end",168,"end",[],expired=[b,c])
+        confirm("end")
+        feed = {b["url"]:dict(at=b["at"]), c["url"]:dict(at=next_time.isoformat())}
+        self.assertEqual(audit.followups(self.state,t+timedelta(hours=170),feed),[])
+        self.assertEqual(feed[b["url"]]["first_seen"],t.isoformat())
+        self.assertNotIn("first_seen",feed[c["url"]])
+        with self.db:
+            self.db.execute("UPDATE review_log SET evidence=replace(evidence,'https://example.org/b','bad') "
+                            "WHERE subject='daily:end' AND source='coverage:queue'")
+        import io
+        from contextlib import redirect_stderr
+        with redirect_stderr(io.StringIO()) as warning:
+            self.assertEqual(audit.followups(self.state,t+timedelta(hours=170)),[b,c])
+        self.assertIn("isolated queues 1 daily:end",warning.getvalue())
+
+    def test_failure_is_row_specific(self):
+        import sys
+        from unittest.mock import patch
+        index = {k:dict(source="github",title="sample",url="https://example.org/"+k,at=self.now.isoformat())
+                 for k in ("1","2")}
+        audit.save(self.root/"index.json",index)
+        path = self.root/"denied"
+        path.write_bytes(b"HTTP 403")
+        with patch.object(sys,"argv",["audit","source",str(self.root),"--row","1","--failed","403","--file",str(path)]):
+            with self.assertRaisesRegex(audit.AuditError,"source unavailable"):
+                audit.main()
+        self.assertEqual(set(audit.failures(self.root)),{"1"})
+        self.assertFalse((self.root/"source.jsonl").exists())
+
+    def test_shared_changes_check_each_row(self):
+        index = {k: dict(source="msrc", title="CVE-2026-1000"+k, url="https://example.org/"+k)
+                 for k in ("1","2")}
+        choices = {k:["비대상","감사 대상 정보만 수정된 공지",""] for k in index}
+        audit.save(self.root/"shared-changes.json",[dict(rows=list(index),kind="정보성",
+                   before="first name",after="second name")])
+        folder = self.root/"source-evidence"
+        folder.mkdir()
+        for valid in (False, True):
+            text = "CVE-2026-10001 first name second name informational change only\nCVE-2026-10002 first name "
+            if valid:
+                text += "second name informational change only"
+            fingerprint = audit.digest(text)
+            (folder/(fingerprint+".txt")).write_bytes(text.encode())
+            (self.root/"source.jsonl").write_text("\n".join(json.dumps([k,fingerprint,""]) for k in index))
+            if valid:
+                self.assertEqual(audit.reconcile(self.root,index,choices,set(index),self.now),([],[]))
+            else:
+                with self.assertRaisesRegex(audit.AuditError,"unrelated shared"):
+                    audit.reconcile(self.root,index,choices,set(index),self.now)
+
+    def test_failed_responses_identity_and_corrected_source(self):
+        import sys
+        from unittest.mock import patch
+        row = dict(title="sample",source="msrc",url="https://example.org/CVE-2026-1510")
+        audit.save(self.root/"index.json",{"1":row})
+        path = self.root/"raw"
+        def enter(text,*args):
+            path.write_bytes(text.encode())
+            with patch.object(sys,"argv",["audit","source",str(self.root),"--row","1","--file",str(path),*args]):
+                audit.main()
+        for text in ("HTTP Error 403: Forbidden","HTTP Error 429: Too Many Requests",
+                     "<urlopen error getaddrinfo failed>","curl: (28) Operation timed out",
+                     "The read operation timed out","TimeoutError","ConnectionResetError",
+                     "<html><title>403 Forbidden</title></html>","timeout",""):
+            with self.assertRaisesRegex(audit.AuditError,"source unavailable"):
+                enter(text)
+        self.assertFalse(audit.failures(self.root))
+        with self.assertRaisesRegex(audit.AuditError,"failure detail"):
+            enter("timeout","--failed","timeout")
+        with self.assertRaisesRegex(audit.AuditError,"source unavailable"):
+            enter("","--failed","empty")
+        self.assertEqual(audit.failures(self.root)["1"][2],"empty")
+        with self.assertRaisesRegex(audit.AuditError,"source identity"):
+            enter("CVE-2026-15101 wrong identifier")
+        self.assertFalse((self.root/"source.jsonl").exists())
+        enter("CVE-2026-1510 corrected announcement")
+        self.assertEqual(len((self.root/"source.jsonl").read_text().splitlines()),1)
+
+    def test_time_limit_is_visible_and_is_not_a_selection(self):
+        index = {"1":dict(source="github",title="actively exploited",url="https://example.org/high",at=None),
+                 "2":dict(source="github",title="update",url="https://example.org/low",at=None)}
+        delayed = ["미검증","시간 부족",""]
+        choices = dict.fromkeys(index,delayed)
+        with self.assertRaisesRegex(audit.AuditError,"highest priority"):
+            audit.reconcile(self.root,index,choices,set(),self.now)
+        choices["1"] = ["보류","최신 공식 발표와 조치 시점 추가 확인",""]
+        pending,_ = audit.reconcile(self.root,index,choices,{"1"},self.now)
+        self.assertEqual(pending[1]["unverified"],"시간 부족")
+        self.assertNotIn("attempt",pending[1])
+        self.assertIn("시간 부족 미검증 1건",audit.footer(dict(original=1,title_only=0,unread=0,
+                      decisions=[1,2],unverified={"시간 부족":1})))
+        for label in ("채택","중복","비대상"):
+            choices["2"] = [label,"제목만으로 확인한 것으로 처리하려는 입력","example"]
+            with self.assertRaisesRegex(audit.AuditError,"requires source"):
+                audit.reconcile(self.root,index,choices,{"1"},self.now)
+
+    def test_duplicate_relations_and_initial_exclusion(self):
+        url = "https://example.org/a"
+        row = dict(title="new announcement",source="github",url=url,at=None)
+        audit.save(self.root/"changes.json",{"1":dict(kind="최초 공개, 대상 아님", source=url)})
+        choice = ["비대상","최초 공개된 권고의 적용 환경이 편집 대상 밖임",""]
+        self.assertEqual(audit.reconcile(self.root,{"1":row},{"1":choice},{"1"},self.now),([],[]))
+        carried = dict(row, first_seen=(self.now-timedelta(days=1)).isoformat())
+        self.assertEqual(audit.priority(carried), audit.priority(row))
+        self.assertEqual(audit.reconcile(self.root,{"1":carried},{"1":choice},{"1"},self.now),([],[]))
+        with self.assertRaisesRegex(audit.AuditError, "initial scope"):
+            audit.reconcile(self.root,{"1":dict(carried,revised=True)},{"1":choice},{"1"},self.now)
+        choices = {"1":["중복","같은 회차의 대표 기사와 확인한 대응이 동일하다","story"],
+                   "2":["채택","대표 기사","story"]}
+        index = {"1":row,"2":dict(row,url="https://example.org/other")}
+        self.assertEqual(audit.relations(index,choices,{"story"})[1][0][:3],["1","2","story"])
+        self.assertEqual(audit.relations(index,choices,set())[0],[["story",None]])
+
+    def test_expiring_update_and_oldest_first(self):
+        from unittest.mock import patch
+        cut = datetime(2026,12,29,7,30,tzinfo=collector.KST)
+        near = cut - timedelta(days=7) + timedelta(hours=5,minutes=30)
+        url = "https://example.org/"
+        def item(key, start):
+            return dict(source="github",title="new release",url=url+key,at=start.isoformat(),
+                        first_seen=start.isoformat(),due=cut.isoformat(),held_reason="review")
+        pending = [item("recent",cut-timedelta(days=1)),item("old",near),item("updated",near)]
+        page = self.root/"feed"
+        page.write_text(json.dumps([0,"github","new release",url+"updated",cut.isoformat(),"in_window"]))
+        with patch.object(audit,"followups",return_value=pending):
+            audit.begin(self.root,dict(cutoff=cut.isoformat(),collection={},eligible_count=1,
+                        pages=[dict(index=str(page),count=1)]),self.state)
+        index = audit.read(self.root/"index.json")
+        self.assertEqual([r["url"] for r in index.values()],[url+"old",url+"recent",url+"updated"])
+        self.assertTrue(index["3"]["revised"])
+        self.assertEqual(index["3"]["first_seen"],cut.isoformat())
+        queue,expired = audit.reconcile(self.root,{"3":index["3"]},{"3":["보류","재확인",""]},
+                                        {"3"},cut.replace(hour=13,minute=0))
+        self.assertEqual(expired,[])
+        self.assertTrue(queue[0]["revised"])
+
+    def test_transport_errors_are_not_time_short(self):
+        for body,kind in (("HTTP 401 Unauthorized","4xx"),("HTTP Error 410: Gone","4xx"),
+                          ("HTTP 451","4xx"),("curl: (22) The requested URL returned error: 403","403"),
+                          ("Request failed with status code 403","403"),("curl: (35) TLS connect error","reset"),
+                          ("원격 서버에서 (403) 사용할 수 없음 오류를 반환했습니다.","403"),
+                          ("작업 시간이 초과되었습니다.","timeout")):
+            self.assertEqual(audit.failure_kind(body),kind)
+        for body in ("404 Media reports","500 organizations affected","Timeout handling flaw","Forbidden header bypass"):
+            self.assertFalse(audit.blocked(body))
+
+    def test_shortage_footer_preserves_both_categories(self):
+        quality = dict(decisions=[1,31],original=1,title_only=0,unread=0,unverified={"시간 부족":30},
+                       time_short=dict(harm=29,high=3))
+        self.assertIn("시간 부족 미검증 30건 (악용 또는 피해 신호 29건, High 이상 재검토 3건)",audit.footer(quality))
+
+    def test_current_edition_different_advisory_id(self):
+        index = {"1":dict(source="github",title="Duplicate Advisory",url="https://example.org/GHSA-abcd-efgh-1234"),
+                 "2":dict(source="github",title="vendor",url="https://example.org/notice")}
+        choices = {"1":["중복","같은 회차의 대표 기사와 확인한 대응이 동일하다","cve-2026-15101"],
+                   "2":["채택","대표 기사","cve-2026-15101"]}
+        with self.assertRaisesRegex(audit.AuditError,"identifier link"):
+            audit.relations(index,choices,{"cve-2026-15101"})
+        choices["1"][1] = "CVE-2026-15101에서 원문과 대조해 동일한 사건으로 통합"
+        self.assertEqual(len(audit.relations(index,choices,{"cve-2026-15101"})[1]),1)
+
+    def test_meaningless_changes_and_technical_updates(self):
+        row = dict(title="CVE-2026-1510",source="msrc",url="https://example.org/notice",at=None)
+        choice = ["비대상","공급사 수정 내역과 이전 표기를 비교했다",""]
+        text = "CVE-2026-1510 affected severity fixed 1.9 fixed 2.0"
+        h = audit.digest(text)
+        (self.root/"source-evidence").mkdir()
+        (self.root/"source-evidence"/(h+".txt")).write_bytes(text.encode())
+        (self.root/"source.jsonl").write_text(json.dumps(["1",h,""]))
+        for old,new in (("a","e"),(".","0"),("affected","severity"),("fixed 1.9","fixed 2.0")):
+            (self.root/"changes.json").write_text(json.dumps({"1":dict(kind="정보성",source=row["url"],before=old,after=new)}))
+            with self.assertRaises(audit.AuditError):
+                audit.reconcile(self.root,{"1":row},{"1":choice},{"1"},self.now)
+
     def test_independent(self):
         cases = {str(i): {"state":"신규"} for i in range(10)}
         output = audit.assess(cases, set(list(cases)[:6]), dict.fromkeys(cases,"근거"))
@@ -217,6 +577,15 @@ class Audit(unittest.TestCase):
         self.assertTrue(all(row["status"] == "미평가" for row in results))
         with self.assertRaises(ValueError):
             audit.five(paths[:-1]+[paths[0]])
+        for p in paths:
+            entry = audit.read(p / "evaluation.json")
+            entry["rule"] = "coverage-2"
+            (p / "evaluation.json").write_text(json.dumps(entry), encoding="utf8")
+        self.assertEqual(len(audit.five(paths)), 5)
+        entry["rule"] = audit.RULE
+        (paths[0] / "evaluation.json").write_text(json.dumps(entry), encoding="utf8")
+        with self.assertRaisesRegex(audit.AuditError, "five with same rules"):
+            audit.five(paths)
 
     def test_source_file_and_error(self):
         import io
@@ -262,11 +631,34 @@ class Audit(unittest.TestCase):
         self.assertIn("Mitigation", first[:150])
         self.assertIn("--row 150 --offset 4000", first)
         self.assertEqual(audit.read(self.root / "index.json")["150"]["title"], "fixture")
-        self.assertEqual(len((self.root / "source.jsonl").read_text().splitlines()), 1)
+        self.assertFalse((self.root / "source.jsonl").exists())
         self.assertIn("TAIL", show("--row", "150", "--offset", "4000"))
+        self.assertEqual(len((self.root / "source.jsonl").read_text().splitlines()), 1)
         self.assertIn("TAIL", show("4000"))
         with self.assertRaisesRegex(audit.AuditError, "source row"):
             show("--row", "151")
+
+    def test_source_tail_does_not_claim_missing_middle_and_preserves_crlf(self):
+        import io
+        import sys
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        audit.save(self.root / "index.json", {"1": {"title": "fixture"}})
+        path = self.root / "source.txt"
+        raw = ("### Mitigation\r\n" + "A" * 9000).encode()
+        path.write_bytes(raw)
+        def show(offset):
+            with patch.object(sys, "argv", ["audit", "source", str(self.root), "--row", "1",
+                    "--advisory", "https://example.org/advisory", "--offset", str(offset), "--file", str(path)]), redirect_stdout(io.StringIO()):
+                audit.main()
+        show(8000)
+        show(0)
+        self.assertFalse((self.root / "source.jsonl").exists())
+        self.assertFalse((self.root / "advisory.jsonl").exists())
+        show(4000)
+        self.assertEqual(len((self.root / "source.jsonl").read_text().splitlines()), 1)
+        body = raw.decode()
+        self.assertEqual((self.root / "source-evidence" / (audit.digest(body)+".txt")).read_bytes(), raw)
 
     @unittest.skipUnless(__import__("os").name == "nt", "Windows PowerShell 5.1")
     def test_powershell_51(self):

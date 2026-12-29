@@ -24,7 +24,7 @@ FILES = (
     "tests/test_briefing_pipeline.py",
     "restore_schedule.py", "rotation_check.py", "src/session_review.py", "tests/test_schedule_operations.py",
     "package_release.py", "schedules/daily.json", "schedules/urgent.json",
-    "skills/daily-security-brief/SKILL.md", "examples/card.json", "examples/report.md",
+    "skills/daily-security-brief/SKILL.md", "examples/card.json", "examples/report.md", "examples/editorial-context.md",
 )
 MANIFEST = "SHA256SUMS.json"
 PRIVATE = re.compile(
